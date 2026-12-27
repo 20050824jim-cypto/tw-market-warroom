@@ -1,0 +1,713 @@
+#!/usr/bin/env node
+/**
+ * Taiwan Market War Room — Automated Data Fetcher (Zero external dependencies, Node 20+)
+ * Sources:
+ *  - TWSE BFI82U & FinMind (Three Major Institutional Investors cash market)
+ *  - TAIFEX OpenAPI (Futures Institutional OI, Daily Futures OI for Retail Ratio, Put/Call Ratio)
+ *  - TWSE MI_MARGN (Listed Margin Balance)
+ *  - Yahoo Finance v8 Chart API (^TWII 1D/1W, ^VIX, ^TNX, DX-Y.NYB, TWD=X, ^SOX, TSM, GC=F)
+ *  - FRED Public CSV (PCEPILFE Core PCE YoY, DFF EFFR, BAMLH0A0HYM2 HY Spread)
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DATA_PATH = path.resolve(__dirname, '../data/market_data.json');
+
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+async function fetchJSON(url, timeoutMs = 12000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': UA, Accept: 'application/json,text/plain,*/*' },
+      signal: ctrl.signal,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+async function fetchText(url, timeoutMs = 12000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': UA },
+      signal: ctrl.signal,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.text();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+function num(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const s = String(v).replace(/,/g, '').trim();
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+function round(v, d = 2) {
+  if (v === null || v === undefined || !Number.isFinite(v)) return null;
+  const f = 10 ** d;
+  return Math.round(v * f) / f;
+}
+
+function fmtDate(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function calcEMA(values, period) {
+  const out = new Array(values.length).fill(null);
+  if (values.length < period) return out;
+  let sum = 0;
+  for (let i = 0; i < period; i++) sum += values[i];
+  let ema = sum / period;
+  out[period - 1] = ema;
+  const k = 2 / (period + 1);
+  for (let i = period; i < values.length; i++) {
+    ema = values[i] * k + ema * (1 - k);
+    out[i] = ema;
+  }
+  return out;
+}
+
+function calcSMA(values, period) {
+  if (values.length < period) return null;
+  let s = 0;
+  for (let i = values.length - period; i < values.length; i++) s += values[i];
+  return s / period;
+}
+
+function calcRSI(values, period = 14) {
+  if (values.length <= period) return null;
+  let gains = 0;
+  let losses = 0;
+  for (let i = 1; i <= period; i++) {
+    const diff = values[i] - values[i - 1];
+    if (diff >= 0) gains += diff;
+    else losses -= diff;
+  }
+  let avgGain = gains / period;
+  let avgLoss = losses / period;
+  for (let i = period + 1; i < values.length; i++) {
+    const diff = values[i] - values[i - 1];
+    const g = diff > 0 ? diff : 0;
+    const l = diff < 0 ? -diff : 0;
+    avgGain = (avgGain * (period - 1) + g) / period;
+    avgLoss = (avgLoss * (period - 1) + l) / period;
+  }
+  if (avgLoss === 0) return 100;
+  const rs = avgGain / avgLoss;
+  return 100 - 100 / (1 + rs);
+}
+
+// 1. Yahoo Finance Chart Fetcher
+async function fetchYahooSeries(symbol, range = '1y', interval = '1d') {
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=${interval}`;
+  const j = await fetchJSON(url);
+  const r = j?.chart?.result?.[0];
+  if (!r) throw new Error(`No Yahoo data for ${symbol}`);
+  const ts = r.timestamp || [];
+  const q = r.indicators?.quote?.[0] || {};
+  const closes = q.close || [];
+  const highs = q.high || [];
+  const lows = q.low || [];
+  const rows = [];
+  for (let i = 0; i < ts.length; i++) {
+    const c = closes[i];
+    if (c === null || c === undefined || !Number.isFinite(c)) continue;
+    const d = new Date(ts[i] * 1000);
+    // Use Asia/Taipei date for TW symbols, UTC/NY for US
+    const iso = d.toISOString().slice(0, 10);
+    rows.push({
+      date: iso,
+      close: c,
+      high: Number.isFinite(highs[i]) ? highs[i] : c,
+      low: Number.isFinite(lows[i]) ? lows[i] : c,
+    });
+  }
+  return {
+    meta: r.meta || {},
+    rows,
+  };
+}
+
+// 2. FinMind Three Major Institutional Investors (Daily, 2 years)
+async function fetchFinMindInstitutional() {
+  const now = new Date();
+  const start = new Date(now);
+  start.setFullYear(start.getFullYear() - 2);
+  const url = `https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockTotalInstitutionalInvestors&start_date=${fmtDate(start)}&end_date=${fmtDate(now)}`;
+  const j = await fetchJSON(url, 15000);
+  if (j?.status !== 200 || !Array.isArray(j.data)) {
+    throw new Error(`FinMind error: ${j?.msg || 'bad status'}`);
+  }
+  const byDate = new Map();
+  for (const row of j.data) {
+    const d = row.date;
+    if (!d) continue;
+    if (!byDate.has(d)) {
+      byDate.set(d, { date: d, foreign: 0, trust: 0, dealer_self: 0, dealer_hedge: 0 });
+    }
+    const rec = byDate.get(d);
+    const netYi = ((num(row.buy) || 0) - (num(row.sell) || 0)) / 1e8; // 億元
+    const name = row.name || '';
+    if (name === 'Foreign_Investor') rec.foreign += netYi;
+    else if (name === 'Investment_Trust') rec.trust += netYi;
+    else if (name === 'Dealer_self') rec.dealer_self += netYi;
+    else if (name === 'Dealer_Hedging') rec.dealer_hedge += netYi;
+  }
+  const out = [];
+  for (const rec of byDate.values()) {
+    const dealer_total = rec.dealer_self + rec.dealer_hedge;
+    const total = rec.foreign + rec.trust + dealer_total;
+    out.push({
+      date: rec.date,
+      foreign: round(rec.foreign, 2),
+      trust: round(rec.trust, 2),
+      dealer_self: round(rec.dealer_self, 2),
+      dealer_hedge: round(rec.dealer_hedge, 2),
+      dealer_total: round(dealer_total, 2),
+      total: round(total, 2),
+    });
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+// 3. TWSE BFI82U recent days supplement (in case FinMind lags by 1 day)
+async function fetchTwseBfiRecent(daysBack = 10) {
+  const out = [];
+  const today = new Date();
+  for (let i = 0; i < daysBack; i++) {
+    const d = new Date(today);
+    d.setDate(today.getDate() - i);
+    const dow = d.getDay();
+    if (dow === 0 || dow === 6) continue;
+    const iso = fmtDate(d);
+    const ymd = iso.replace(/-/g, '');
+    try {
+      const j = await fetchJSON(`https://www.twse.com.tw/rwd/zh/fund/BFI82U?type=day&dayDate=${ymd}&response=json`, 8000);
+      if (j?.stat !== 'OK' || !Array.isArray(j.data)) continue;
+      let foreign = 0, trust = 0, dealer_self = 0, dealer_hedge = 0;
+      for (const row of j.data) {
+        const label = String(row[0] || '');
+        const netYi = (num(row[3]) || 0) / 1e8;
+        if (label.includes('外資及陸資(不含外資自營商)')) foreign = netYi;
+        else if (label.includes('投信')) trust = netYi;
+        else if (label.includes('自營商(自行買賣)')) dealer_self = netYi;
+        else if (label.includes('自營商(避險)')) dealer_hedge = netYi;
+      }
+      const dealer_total = dealer_self + dealer_hedge;
+      const total = foreign + trust + dealer_total;
+      out.push({
+        date: iso,
+        foreign: round(foreign, 2),
+        trust: round(trust, 2),
+        dealer_self: round(dealer_self, 2),
+        dealer_hedge: round(dealer_hedge, 2),
+        dealer_total: round(dealer_total, 2),
+        total: round(total, 2),
+      });
+    } catch {
+      // ignore holidays or timeouts
+    }
+  }
+  return out;
+}
+
+// 4. TAIFEX Futures OI & Put/Call Ratio
+async function fetchTaifexData() {
+  const result = {
+    date: null,
+    tx_foreign_long: null,
+    tx_foreign_short: null,
+    tx_foreign_net: null,
+    mtx_retail_ratio: null,
+    mtx_retail_net: null,
+    tmf_retail_ratio: null,
+    pc_ratio: null,
+    put_oi: null,
+    call_oi: null,
+  };
+
+  try {
+    const fut = await fetchJSON('https://openapi.taifex.com.tw/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate', 12000);
+    if (Array.isArray(fut) && fut.length > 0) {
+      let mtxInstNet = 0;
+      let tmfInstNet = 0;
+      for (const r of fut) {
+        const name = String(r.ContractCode || r.ContractName || r['商品名稱'] || '');
+        const id = String(r.Item || r.Identity || r['身份別'] || '');
+        const dt = String(r.Date || r['日期'] || '');
+        if (dt && !result.date) {
+          result.date = dt.length === 8 ? `${dt.slice(0, 4)}-${dt.slice(4, 6)}-${dt.slice(6, 8)}` : dt.replace(/\//g, '-');
+        }
+        const longOi = num(r['OpenInterest(Long)'] ?? r.OpenInterestLong ?? r['多方未平倉口數']);
+        const shortOi = num(r['OpenInterest(Short)'] ?? r.OpenInterestShort ?? r['空方未平倉口數']);
+        const netOi = num(r['OpenInterest(Net)'] ?? r.OpenInterestNet ?? r['多空淨額未平倉口數']);
+
+        if (name.includes('臺股期貨') && (id.includes('外資') || id.includes('Foreign'))) {
+          result.tx_foreign_long = longOi;
+          result.tx_foreign_short = shortOi;
+          result.tx_foreign_net = netOi;
+        }
+        if (name.includes('小型臺指') && netOi !== null) {
+          mtxInstNet += netOi;
+        }
+        if (name.includes('微型臺指') && netOi !== null) {
+          tmfInstNet += netOi;
+        }
+      }
+      result.mtx_retail_net = -mtxInstNet;
+
+      // Get total market OI for MTX and TMF to compute Retail Long/Short Ratio
+      try {
+        const mkt = await fetchJSON('https://openapi.taifex.com.tw/v1/DailyMarketReportFut', 12000);
+        if (Array.isArray(mkt)) {
+          let mtxTotalOi = 0;
+          let tmfTotalOi = 0;
+          for (const m of mkt) {
+            const c = String(m.Contract || m['契約'] || '').trim();
+            const ses = String(m.TradingSession || m['交易時段'] || '');
+            if (ses && !ses.includes('一般') && !ses.includes('Regular')) continue;
+            const oi = num(m.OpenInterest ?? m['未沖銷契約數']) || 0;
+            if (c === 'MTX') mtxTotalOi += oi;
+            if (c === 'TMF') tmfTotalOi += oi;
+          }
+          if (mtxTotalOi > 0) {
+            result.mtx_retail_ratio = round((-mtxInstNet / mtxTotalOi) * 100, 2);
+          }
+          if (tmfTotalOi > 0) {
+            result.tmf_retail_ratio = round((-tmfInstNet / tmfTotalOi) * 100, 2);
+          }
+        }
+      } catch (e) {
+        console.warn('[WARN] TAIFEX DailyMarketReportFut:', e.message);
+      }
+    }
+  } catch (e) {
+    console.warn('[WARN] TAIFEX Institutional Futures:', e.message);
+  }
+
+  try {
+    const pc = await fetchJSON('https://openapi.taifex.com.tw/v1/PutCallRatio', 12000);
+    if (Array.isArray(pc) && pc.length > 0) {
+      const latest = pc[0];
+      result.pc_ratio = num(latest.PutCallOIRatio ?? latest['買賣權未平倉量比率%']);
+      result.put_oi = num(latest.PutOI ?? latest['賣權未平倉量']);
+      result.call_oi = num(latest.CallOI ?? latest['買權未平倉量']);
+    }
+  } catch (e) {
+    console.warn('[WARN] TAIFEX PutCallRatio:', e.message);
+  }
+
+  return result;
+}
+
+// 5. TWSE Margin Balance
+async function fetchTwseMargin() {
+  try {
+    const j = await fetchJSON('https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN?response=json', 10000);
+    const tables = j?.tables || [];
+    for (const t of tables) {
+      for (const row of t.data || []) {
+        if (String(row[0] || '').includes('融資金額')) {
+          const balK = num(row[5]); // 千元
+          const prevK = num(row[4]);
+          if (balK !== null) {
+            return {
+              margin_balance_yi: round(balK / 1e5, 2), // 千元 -> 億元
+              margin_change_yi: prevK !== null ? round((balK - prevK) / 1e5, 2) : null,
+            };
+          }
+        }
+      }
+    }
+  } catch (e) {
+    console.warn('[WARN] TWSE MI_MARGN:', e.message);
+  }
+  return null;
+}
+
+// 6. FRED Public CSV Fetcher
+async function fetchFredLatest(seriesId, yoy = false) {
+  const csv = await fetchText(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${seriesId}`, 12000);
+  const lines = csv.trim().split('\n').slice(1);
+  const pts = [];
+  for (const line of lines) {
+    const [date, val] = line.split(',');
+    const n = num(val);
+    if (date && n !== null) pts.push({ date: date.trim(), value: n });
+  }
+  if (pts.length === 0) return null;
+  const last = pts[pts.length - 1];
+  if (!yoy) {
+    const prev = pts.length >= 2 ? pts[pts.length - 2] : null;
+    return {
+      date: last.date,
+      value: round(last.value, 2),
+      change: prev ? round(last.value - prev.value, 2) : null,
+    };
+  }
+  // Monthly YoY (12 observations back)
+  if (pts.length >= 13) {
+    const yrAgo = pts[pts.length - 13];
+    const yoyVal = ((last.value - yrAgo.value) / yrAgo.value) * 100;
+    return {
+      date: last.date,
+      value: round(yoyVal, 2),
+      change: null,
+    };
+  }
+  return null;
+}
+
+function calcStreak(series, field) {
+  if (series.length === 0) return { dir: 'flat', days: 0 };
+  const lastVal = series[series.length - 1][field] || 0;
+  const isBuy = lastVal >= 0;
+  let days = 0;
+  for (let i = series.length - 1; i >= 0; i--) {
+    const v = series[i][field] || 0;
+    if ((isBuy && v >= 0) || (!isBuy && v < 0)) days++;
+    else break;
+  }
+  return { dir: isBuy ? 'buy' : 'sell', days };
+}
+
+function sumLast(series, field, n) {
+  const slice = series.slice(-n);
+  return round(slice.reduce((acc, r) => acc + (r[field] || 0), 0), 2);
+}
+
+async function main() {
+  console.log('=== Taiwan Market War Room: Fetching Live Data ===');
+
+  let existing = {};
+  if (fs.existsSync(DATA_PATH)) {
+    try {
+      existing = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8'));
+    } catch {
+      existing = {};
+    }
+  }
+
+  // Parallel fetches
+  const [
+    twiiDailyRes,
+    twiiWeeklyRes,
+    finmindRes,
+    twseRecentRes,
+    taifexRes,
+    marginRes,
+    vixRes,
+    tnxRes,
+    dxyRes,
+    twdRes,
+    soxRes,
+    tsmRes,
+    goldRes,
+    pceRes,
+    effrRes,
+    hyRes,
+  ] = await Promise.allSettled([
+    fetchYahooSeries('^TWII', '2y', '1d'),
+    fetchYahooSeries('^TWII', '10y', '1wk'),
+    fetchFinMindInstitutional(),
+    fetchTwseBfiRecent(12),
+    fetchTaifexData(),
+    fetchTwseMargin(),
+    fetchYahooSeries('^VIX', '1mo', '1d'),
+    fetchYahooSeries('^TNX', '1mo', '1d'),
+    fetchYahooSeries('DX-Y.NYB', '1mo', '1d'),
+    fetchYahooSeries('TWD=X', '1mo', '1d'),
+    fetchYahooSeries('^SOX', '1mo', '1d'),
+    fetchYahooSeries('TSM', '1mo', '1d'),
+    fetchYahooSeries('GC=F', '1mo', '1d'),
+    fetchFredLatest('PCEPILFE', true),
+    fetchFredLatest('DFF', false),
+    fetchFredLatest('BAMLH0A0HYM2', false),
+  ]);
+
+  // Build TAIEX price map
+  const taiexMap = new Map();
+  const twiiDaily = twiiDailyRes.status === 'fulfilled' ? twiiDailyRes.value.rows : [];
+  for (let i = 0; i < twiiDaily.length; i++) {
+    const r = twiiDaily[i];
+    const prev = i > 0 ? twiiDaily[i - 1].close : r.close;
+    taiexMap.set(r.date, {
+      close: round(r.close, 2),
+      change: round(r.close - prev, 2),
+      change_pct: prev > 0 ? round(((r.close - prev) / prev) * 100, 2) : 0,
+    });
+  }
+
+  // Merge institutional daily series: existing -> FinMind -> TWSE BFI82U recent
+  const instMap = new Map();
+  for (const r of existing.institutional_daily || []) {
+    instMap.set(r.date, { ...r });
+  }
+  if (finmindRes.status === 'fulfilled') {
+    for (const r of finmindRes.value) {
+      instMap.set(r.date, { ...(instMap.get(r.date) || {}), ...r });
+    }
+    console.log(`[OK] FinMind institutional rows: ${finmindRes.value.length}`);
+  } else {
+    console.warn('[WARN] FinMind failed:', finmindRes.reason?.message);
+  }
+  if (twseRecentRes.status === 'fulfilled') {
+    for (const r of twseRecentRes.value) {
+      instMap.set(r.date, { ...(instMap.get(r.date) || {}), ...r });
+    }
+    console.log(`[OK] TWSE BFI82U recent rows: ${twseRecentRes.value.length}`);
+  }
+
+  // Attach TAIEX close & change
+  const institutional_daily = Array.from(instMap.values())
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .map((r) => {
+      const px = taiexMap.get(r.date);
+      return {
+        ...r,
+        taiex: px ? px.close : (r.taiex ?? null),
+        taiex_change: px ? px.change : (r.taiex_change ?? null),
+      };
+    });
+
+  // Compute Weekly EMA 20/50/100/200 from ^TWII 10y weekly
+  let weekly_emas = existing.weekly_emas || {
+    ema20: 41811,
+    ema50: 39756,
+    ema100: 34744,
+    ema200: 28606,
+    source: 'cached',
+  };
+  if (twiiWeeklyRes.status === 'fulfilled' && twiiWeeklyRes.value.rows.length >= 200) {
+    const wCloses = twiiWeeklyRes.value.rows.map((r) => r.close);
+    const e20 = calcEMA(wCloses, 20);
+    const e50 = calcEMA(wCloses, 50);
+    const e100 = calcEMA(wCloses, 100);
+    const e200 = calcEMA(wCloses, 200);
+    const lastIdx = wCloses.length - 1;
+    weekly_emas = {
+      ema20: round(e20[lastIdx], 0),
+      ema50: round(e50[lastIdx], 0),
+      ema100: round(e100[lastIdx], 0),
+      ema200: round(e200[lastIdx], 0),
+      source: 'yahoo_^TWII_1W',
+    };
+    console.log('[OK] Weekly EMAs computed:', weekly_emas);
+  }
+
+  // Compute Daily Technicals from ^TWII
+  let technicals = existing.technicals || {
+    close: 38040.02,
+    txf_close: 37988,
+    high_250d: 50265,
+    drawdown_pct: -24.1,
+    rsi14: 45.1,
+    sma20: 38931,
+    sma60: 42645,
+    sma200: 42353,
+    sma240: 40652,
+  };
+  if (twiiDaily.length >= 60) {
+    const dCloses = twiiDaily.map((r) => r.close);
+    const dHighs = twiiDaily.map((r) => r.high);
+    const lastClose = dCloses[dCloses.length - 1];
+    const hi250 = Math.max(...dHighs.slice(-250));
+    const ddPct = ((lastClose - hi250) / hi250) * 100;
+    technicals = {
+      ...technicals,
+      close: round(lastClose, 2),
+      high_250d: round(hi250, 2),
+      drawdown_pct: round(ddPct, 1),
+      rsi14: round(calcRSI(dCloses, 14), 1),
+      sma20: round(calcSMA(dCloses, 20), 0),
+      sma60: round(calcSMA(dCloses, 60), 0),
+      sma200: round(calcSMA(dCloses, 200), 0) ?? technicals.sma200,
+      sma240: round(calcSMA(dCloses, 240), 0) ?? technicals.sma240,
+    };
+  }
+
+  // Merge Futures / Retail Sentiment
+  const prevChips = existing.futures_chips || {};
+  const tf = taifexRes.status === 'fulfilled' ? taifexRes.value : {};
+  const mg = marginRes.status === 'fulfilled' && marginRes.value ? marginRes.value : {};
+
+  const futures_chips = {
+    date: tf.date || prevChips.date || '2026-12-24',
+    tx_foreign_net: tf.tx_foreign_net ?? prevChips.tx_foreign_net ?? -99484,
+    tx_foreign_long: tf.tx_foreign_long ?? prevChips.tx_foreign_long ?? 6071,
+    tx_foreign_short: tf.tx_foreign_short ?? prevChips.tx_foreign_short ?? 105555,
+    mtx_retail_ratio: tf.mtx_retail_ratio ?? prevChips.mtx_retail_ratio ?? 20.96,
+    tmf_retail_ratio: tf.tmf_retail_ratio ?? prevChips.tmf_retail_ratio ?? 19.16,
+    pc_ratio: tf.pc_ratio ?? prevChips.pc_ratio ?? 59.95,
+    put_oi: tf.put_oi ?? prevChips.put_oi ?? 57700,
+    call_oi: tf.call_oi ?? prevChips.call_oi ?? 96253,
+    margin_balance_yi: mg.margin_balance_yi ?? prevChips.margin_balance_yi ?? 4203.95,
+    margin_maintenance_pct: prevChips.margin_maintenance_pct ?? 154.46,
+  };
+
+  // Append to futures history if new date
+  const fHistMap = new Map();
+  for (const h of existing.futures_history || []) fHistMap.set(h.date, h);
+  if (futures_chips.date) {
+    fHistMap.set(futures_chips.date, {
+      date: futures_chips.date,
+      tx_foreign_net: futures_chips.tx_foreign_net,
+      mtx_retail_ratio: futures_chips.mtx_retail_ratio,
+      pc_ratio: futures_chips.pc_ratio,
+    });
+  }
+  const futures_history = Array.from(fHistMap.values())
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .slice(-120);
+
+  // Macro & Risk helper
+  function latestYahoo(res, fallback) {
+    if (res.status === 'fulfilled' && res.value.rows.length >= 2) {
+      const rows = res.value.rows;
+      const last = rows[rows.length - 1];
+      const prev = rows[rows.length - 2];
+      return {
+        value: round(last.close, 2),
+        change_pct: prev.close > 0 ? round(((last.close - prev.close) / prev.close) * 100, 2) : 0,
+        date: last.date,
+      };
+    }
+    return fallback;
+  }
+
+  const prevMacro = existing.macro || {};
+  const macro = {
+    vix: latestYahoo(vixRes, prevMacro.vix || { value: 14.82, change_pct: -4.1, date: '2026-12-24' }),
+    us10y: latestYahoo(tnxRes, prevMacro.us10y || { value: 5.02, change_pct: 0.4, date: '2026-12-24' }),
+    dxy: latestYahoo(dxyRes, prevMacro.dxy || { value: 105.46, change_pct: 0.2, date: '2026-12-24' }),
+    usdtwd: latestYahoo(twdRes, prevMacro.usdtwd || { value: 33.06, change_pct: 0.15, date: '2026-12-24' }),
+    sox: latestYahoo(soxRes, prevMacro.sox || { value: 9743.25, change_pct: -0.9, date: '2026-12-24' }),
+    tsm: latestYahoo(tsmRes, prevMacro.tsm || { value: 348.11, change_pct: -0.5, date: '2026-12-24' }),
+    gold: latestYahoo(goldRes, prevMacro.gold || { value: 3659.1, change_pct: -0.54, date: '2026-12-24' }),
+    core_pce: pceRes.status === 'fulfilled' && pceRes.value ? pceRes.value : (prevMacro.core_pce || { value: 3.4, date: '2026-11-01' }),
+    effr: effrRes.status === 'fulfilled' && effrRes.value ? effrRes.value : (prevMacro.effr || { value: 4.14, date: '2026-12-10' }),
+    hy_spread: hyRes.status === 'fulfilled' && hyRes.value ? hyRes.value : (prevMacro.hy_spread || { value: 3.76, date: '2026-12-10' }),
+  };
+
+  // Summary KPIs for institutional
+  const latestInst = institutional_daily[institutional_daily.length - 1] || {};
+  const institutional_summary = {
+    date: latestInst.date || '2026-12-24',
+    taiex: latestInst.taiex || technicals.close,
+    taiex_change: latestInst.taiex_change ?? 768.89,
+    foreign: {
+      today: latestInst.foreign ?? 253.0,
+      d5: sumLast(institutional_daily, 'foreign', 5),
+      d20: sumLast(institutional_daily, 'foreign', 20),
+      d60: sumLast(institutional_daily, 'foreign', 60),
+      streak: calcStreak(institutional_daily, 'foreign'),
+    },
+    trust: {
+      today: latestInst.trust ?? -49.9,
+      d5: sumLast(institutional_daily, 'trust', 5),
+      d20: sumLast(institutional_daily, 'trust', 20),
+      d60: sumLast(institutional_daily, 'trust', 60),
+      streak: calcStreak(institutional_daily, 'trust'),
+    },
+    dealer: {
+      today: latestInst.dealer_total ?? 20.69,
+      d5: sumLast(institutional_daily, 'dealer_total', 5),
+      d20: sumLast(institutional_daily, 'dealer_total', 20),
+      d60: sumLast(institutional_daily, 'dealer_total', 60),
+      streak: calcStreak(institutional_daily, 'dealer_total'),
+    },
+    total: {
+      today: latestInst.total ?? 223.79,
+      d5: sumLast(institutional_daily, 'total', 5),
+      d20: sumLast(institutional_daily, 'total', 20),
+      d60: sumLast(institutional_daily, 'total', 60),
+      streak: calcStreak(institutional_daily, 'total'),
+    },
+  };
+
+  // Dynamic Bottom Probability Model (0-100)
+  const retailOk = futures_chips.mtx_retail_ratio <= 0;
+  const foreignOiOk = futures_chips.tx_foreign_net >= -70000;
+  const pcOk = futures_chips.pc_ratio >= 100;
+  const rateOk = macro.us10y.value <= 4.8;
+  const marginOk = futures_chips.margin_maintenance_pct <= 140;
+  const rsiOk = (technicals.rsi14 ?? 50) <= 35;
+
+  let shortBottomProb = 40;
+  if (rsiOk) shortBottomProb += 12;
+  if (retailOk) shortBottomProb += 15;
+  else if (futures_chips.mtx_retail_ratio >= 15) shortBottomProb -= 5;
+  if (foreignOiOk) shortBottomProb += 10;
+  if (pcOk) shortBottomProb += 8;
+  if (macro.vix.value < 20) shortBottomProb += 5;
+  if (rateOk) shortBottomProb += 10;
+  shortBottomProb = Math.max(10, Math.min(90, shortBottomProb));
+
+  let majorBottomProb = 22;
+  if (retailOk) majorBottomProb += 18;
+  if (foreignOiOk) majorBottomProb += 15;
+  if (rateOk) majorBottomProb += 15;
+  if (marginOk) majorBottomProb += 12;
+  if ((technicals.close ?? 40000) <= (weekly_emas.ema200 ?? 28606) * 1.05) majorBottomProb += 18;
+  majorBottomProb = Math.max(10, Math.min(92, majorBottomProb));
+
+  const payload = {
+    updated_at: new Date().toISOString(),
+    data_date: institutional_summary.date,
+    technicals,
+    weekly_emas,
+    dca_plan: {
+      tiers: [
+        { name: '第 1 批（慢速 DCA 起手）', range_low: 31000, range_high: 32500, trigger: 32000, weight_pct: 20, desc: '4 月大平台 31,262 上緣、高點回撤 -36%' },
+        { name: '第 2 批（大量 DCA 主力）', range_low: 29000, range_high: 31000, trigger: 30500, weight_pct: 50, desc: '逼近 2027 Q1 週線 EMA 200 黃金帶（實測 PF 40.3）' },
+        { name: '第 3 批（終極恐慌掃貨）', range_low: 25000, range_high: 29000, trigger: 29000, weight_pct: 30, desc: '週線 EMA 200 鐵板插針／恐慌斷頭壓滿區' },
+      ],
+      backtest_benchmarks: [
+        { name: '週線 EMA 200 觸碰', pf: 40.315, mdd: 3.40, win_rate: 77.78, trades: 9 },
+        { name: '週線 EMA 100 觸碰', pf: 7.558, mdd: 6.87, win_rate: 76.19, trades: 21 },
+        { name: '日線 60MA乖離+下影線 (M3)', pf: 2.968, mdd: 11.63, win_rate: 66.67, trades: 9 },
+      ],
+    },
+    bottom_model: {
+      short_bottom_prob: shortBottomProb,
+      major_bottom_prob: majorBottomProb,
+      checklist: [
+        { label: '小台散戶多空比轉負 (< 0%)', current: `${futures_chips.mtx_retail_ratio >= 0 ? '+' : ''}${futures_chips.mtx_retail_ratio}%`, passed: retailOk },
+        { label: '外資台指期淨空單縮回 7 萬口內', current: `${futures_chips.tx_foreign_net.toLocaleString()} 口`, passed: foreignOiOk },
+        { label: '選擇權未平倉 P/C Ratio ≥ 100%', current: `${futures_chips.pc_ratio}%`, passed: pcOk },
+        { label: '10Y 美債殖利率回落至 4.8% 以下', current: `${macro.us10y.value}%`, passed: rateOk },
+        { label: '日線 RSI(14) 進入超賣 (≤ 35)', current: `${technicals.rsi14}`, passed: rsiOk },
+      ],
+    },
+    institutional_summary,
+    institutional_daily: institutional_daily.slice(-750), // keep ~3 years for fast frontend load
+    futures_chips,
+    futures_history,
+    macro,
+  };
+
+  fs.mkdirSync(path.dirname(DATA_PATH), { recursive: true });
+  fs.writeFileSync(DATA_PATH, JSON.stringify(payload, null, 2), 'utf8');
+  console.log(`[DONE] Saved ${DATA_PATH} (${institutional_daily.slice(-750).length} daily rows, latest: ${payload.data_date})`);
+}
+
+main().catch((err) => {
+  console.error('[FATAL]', err);
+  process.exit(1);
+});
