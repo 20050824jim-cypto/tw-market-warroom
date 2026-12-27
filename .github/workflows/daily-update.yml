@@ -1,0 +1,39 @@
+name: Daily Taiwan Market Data Sync
+
+on:
+  schedule:
+    # 台灣時間週一至週五 15:30 (UTC 07:30) 盤後三大法人與期權更新
+    - cron: '30 7 * * 1-5'
+    # 台灣時間週一至週五 20:30 (UTC 12:30) 補抓盤後融資與歐美總經
+    - cron: '30 12 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-market-data:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Fetch latest TWSE, TAIFEX, Yahoo Finance & FRED data
+        run: node scripts/fetch-data.mjs
+
+      - name: Commit and push updated data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/market_data.json
+          if git diff --staged --quiet; then
+            echo "No data changes to commit."
+          else
+            git commit -m "chore(data): auto-sync market data ($(date +'%Y-%m-%d %H:%M UTC'))"
+            git push
+          fi
