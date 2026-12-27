@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TW Market War Room｜台股量化籌碼與左側抄底戰情室</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="scheme-tw">
+  <div class="bg-glow"></div>
+
+  <!-- Top Navigation & Global Controls -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-logo">W</div>
+        <div>
+          <h1 class="brand-title">TW MARKET WAR ROOM</h1>
+          <p class="brand-sub">台股三大法人 × 期權散戶反向 × 週線 EMA200 左側抄底 × 全球總經戰情室</p>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="meta-pill" id="data-date-badge">載入中...</div>
+        <select id="color-scheme-select" class="ctrl-select" aria-label="漲跌配色">
+          <option value="tw">台股配色 (紅買綠賣)</option>
+          <option value="intl">國際配色 (綠買紅賣)</option>
+        </select>
+        <button id="reload-btn" class="ctrl-btn" title="重新載入最新 JSON 數據">↻ 重新讀取</button>
+      </div>
+    </div>
+
+    <nav class="section-nav">
+      <a href="#sec-bottom" class="nav-pill active">🎯 左側抄底與底部概率</a>
+      <a href="#sec-institutional" class="nav-pill">📊 現貨三大法人</a>
+      <a href="#sec-futures" class="nav-pill">⚡ 期權外資與散戶反向</a>
+      <a href="#sec-macro" class="nav-pill">🌐 美國總經與風險燈號</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    <!-- ==================== SECTION 1: LEFT-SIDE BOTTOM & DCA ==================== -->
+    <section id="sec-bottom" class="panel-section">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">左側抄底與底部概率戰情總覽</h2>
+          <p class="section-desc">結合 TradingView 整個歷史深度回測（週線 EMA 100/200）與即時籌碼／總經多因子評分</p>
+        </div>
+        <div class="badge-gold" id="regime-badge">評估中</div>
+      </div>
+
+      <div class="bottom-grid">
+        <!-- Probability & Checklist Card -->
+        <div class="card">
+          <div class="card-title-row">
+            <span class="card-label">量化底部概率模型</span>
+            <span class="card-hint">滿足 ≥ 3 項才轉確認大底</span>
+          </div>
+          <div class="prob-row">
+            <div class="prob-box">
+              <div class="prob-name">短線波段底概率 (2–4週)</div>
+              <div class="prob-val mono" id="short-prob">--%</div>
+              <div class="progress-track"><div class="progress-fill gold" id="short-prob-bar"></div></div>
+            </div>
+            <div class="prob-box">
+              <div class="prob-name">中線趨勢大底概率 (3–6月)</div>
+              <div class="prob-val mono" id="major-prob">--%</div>
+              <div class="progress-track"><div class="progress-fill cyan" id="major-prob-bar"></div></div>
+            </div>
+          </div>
+
+          <div class="checklist-title">大底確認 5 大硬指標 Checklist</div>
+          <ul class="checklist" id="bottom-checklist"></ul>
+        </div>
+
+        <!-- Price Ladder: Weekly EMA & DCA Tiers -->
+        <div class="card">
+          <div class="card-title-row">
+            <span class="card-label">台指期 / 加權 週線 EMA 與左側 DCA 路線圖</span>
+            <span class="card-hint mono" id="ladder-current-label">現價 --</span>
+          </div>
+
+          <div class="ema-pills" id="weekly-ema-pills"></div>
+
+          <div class="dca-tiers" id="dca-tiers-list"></div>
+
+          <div class="benchmark-strip" id="backtest-benchmarks"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 2: THREE MAJOR INSTITUTIONAL INVESTORS ==================== -->
+    <section id="sec-institutional" class="panel-section">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">台股現貨三大法人買賣超 × 加權指數</h2>
+          <p class="section-desc">資料來源：臺灣證券交易所 BFI82U & FinMind（點擊下方卡片可切換圖表主角）</p>
+        </div>
+        <div class="inline-toggles">
+          <label class="chk-label"><input type="checkbox" id="chk-taiex" checked /> 疊加加權指數</label>
+          <label class="chk-label"><input type="checkbox" id="chk-cum" /> 累計買賣超曲線</label>
+        </div>
+      </div>
+
+      <!-- 5 KPI Cards -->
+      <div class="kpi-grid-5" id="inst-kpi-grid"></div>
+
+      <!-- Interactive Chart Card -->
+      <div class="card chart-card">
+        <div class="chart-toolbar">
+          <div class="btn-group" id="series-btns">
+            <button class="seg-btn" data-series="foreign">外資</button>
+            <button class="seg-btn" data-series="trust">投信</button>
+            <button class="seg-btn" data-series="dealer_total">自營商</button>
+            <button class="seg-btn active" data-series="total">三大法人合計</button>
+          </div>
+          <div class="toolbar-right">
+            <div class="btn-group" id="gran-btns">
+              <button class="seg-btn active" data-gran="day">日</button>
+              <button class="seg-btn" data-gran="week">週</button>
+              <button class="seg-btn" data-gran="month">月</button>
+            </div>
+            <div class="btn-group" id="range-btns">
+              <button class="seg-btn" data-range="22">1M</button>
+              <button class="seg-btn" data-range="66">3M</button>
+              <button class="seg-btn active" data-range="132">6M</button>
+              <button class="seg-btn" data-range="250">1Y</button>
+              <button class="seg-btn" data-range="9999">全部</button>
+            </div>
+          </div>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="inst-chart"></canvas>
+        </div>
+      </div>
+
+      <!-- Detail Table -->
+      <div class="card table-card">
+        <div class="card-title-row">
+          <span class="card-label">三大法人買賣超明細（單位：億元）</span>
+          <span class="card-hint" id="table-row-hint">顯示最近 30 期</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>時間</th>
+                <th>外資</th>
+                <th>投信</th>
+                <th>自營商(自行)</th>
+                <th>自營商(避險)</th>
+                <th>自營商合計</th>
+                <th>三大法人合計</th>
+                <th>加權指數</th>
+                <th>漲跌</th>
+              </tr>
+            </thead>
+            <tbody id="inst-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 3: FUTURES & RETAIL CONTRARIAN ==================== -->
+    <section id="sec-futures" class="panel-section">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">台指期外資未平倉 × 散戶多空比反向儀表</h2>
+          <p class="section-desc">資料來源：臺灣期貨交易所 OpenAPI & 證交所融資餘額（散戶多空比為反向指標：正值過高警戒、轉負見底）</p>
+        </div>
+      </div>
+
+      <div class="futures-grid">
+        <!-- Foreign Futures OI -->
+        <div class="card">
+          <div class="card-title-row">
+            <span class="card-label">外資台指期未平倉（大台 TX）</span>
+            <span class="card-hint mono" id="fut-date">--</span>
+          </div>
+          <div class="big-num mono" id="tx-foreign-net">--</div>
+          <div class="sub-metrics">
+            <span>多單：<strong class="mono" id="tx-foreign-long">--</strong> 口</span>
+            <span>空單：<strong class="mono" id="tx-foreign-short">--</strong> 口</span>
+          </div>
+          <div class="split-bar">
+            <div class="split-long" id="tx-long-bar"></div>
+            <div class="split-short" id="tx-short-bar"></div>
+          </div>
+          <p class="card-note" id="tx-foreign-note"></p>
+        </div>
+
+        <!-- Retail Long/Short Thermometer -->
+        <div class="card">
+          <div class="card-title-row">
+            <span class="card-label">小台 / 微台 散戶多空比（反向指標）</span>
+            <span class="badge-pill" id="retail-status-badge">--</span>
+          </div>
+          <div class="retail-dual">
+            <div>
+              <div class="mini-label">小台 (MTX)</div>
+              <div class="big-num mono" id="mtx-ratio">--%</div>
+            </div>
+            <div>
+              <div class="mini-label">微台 (TMF)</div>
+              <div class="big-num mono" id="tmf-ratio">--%</div>
+            </div>
+          </div>
+          <div class="thermo-wrap">
+            <div class="thermo-bar">
+              <div class="thermo-marker" id="retail-marker"></div>
+            </div>
+            <div class="thermo-scale mono">
+              <span>-30% 大底翻空</span>
+              <span>0% 中性</span>
+              <span>+30% 過度摸底</span>
+            </div>
+          </div>
+          <p class="card-note" id="retail-note"></p>
+        </div>
+
+        <!-- Options Put/Call Ratio & Margin -->
+        <div class="card">
+          <div class="card-title-row">
+            <span class="card-label">選擇權 P/C Ratio 與大盤融資</span>
+            <span class="badge-pill" id="pc-status-badge">--</span>
+          </div>
+          <div class="retail-dual">
+            <div>
+              <div class="mini-label">選擇權未平倉 P/C 比</div>
+              <div class="big-num mono" id="pc-ratio">--%</div>
+              <div class="mini-sub mono" id="pc-oi-detail">Put -- / Call --</div>
+            </div>
+            <div>
+              <div class="mini-label">上市融資 / 維持率</div>
+              <div class="big-num mono" id="margin-bal">-- 億</div>
+              <div class="mini-sub mono" id="margin-maint">維持率 --%（斷頭線 130%）</div>
+            </div>
+          </div>
+          <div class="maint-bar-wrap">
+            <div class="maint-track">
+              <div class="maint-zone danger" title="<140% 斷頭潮大底區"></div>
+              <div class="maint-zone warn" title="140%~155% 偏低警戒"></div>
+              <div class="maint-zone safe" title=">155% 安全"></div>
+              <div class="thermo-marker" id="maint-marker"></div>
+            </div>
+            <div class="thermo-scale mono">
+              <span>130% 追繳</span>
+              <span>140% 斷頭潮</span>
+              <span>160%+ 安全</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 4: US MACRO & RISK LIGHTS ==================== -->
+    <section id="sec-macro" class="panel-section">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">美國總經與全球風險燈號</h2>
+          <p class="section-desc">自動同步 Yahoo Finance & FRED 官方數據（VIX 燈號同步海龜系統：綠 &lt;20 / 黃 20~30 / 紅 ≥30）</p>
+        </div>
+      </div>
+
+      <div class="macro-grid" id="macro-grid"></div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>TW Market War Room · 每日盤後由 GitHub Actions 自動同步 TWSE / TAIFEX / Yahoo Finance / FRED 公開數據並部署至 Vercel。</p>
+    <p class="footer-warn">免責聲明：本網站所有數據、指標與歷史回測僅供個人量化研究與紀律檢核，不構成任何投資建議。</p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
