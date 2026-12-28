@@ -149,7 +149,16 @@ body {
   gap: 28px;
 }
 
-.panel-section { scroll-margin-top: 110px; }
+.panel-section {
+  display: none;
+  scroll-margin-top: 110px;
+  animation: pageFadeIn 0.18s ease-out;
+}
+.panel-section.page-active { display: block; }
+@keyframes pageFadeIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 .section-head {
   display: flex;
   flex-wrap: wrap;
