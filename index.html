@@ -20,7 +20,6 @@
         <div class="brand-logo">S</div>
         <div>
           <h1 class="brand-title">STOCK STRATEGY STATION</h1>
-          <p class="brand-sub">台股三大法人 × 期權散戶反向 × 週線 EMA200 左側抄底 × 全球總經戰情室</p>
         </div>
       </div>
 
@@ -34,17 +33,17 @@
       </div>
     </div>
 
-    <nav class="section-nav">
-      <a href="#sec-bottom" class="nav-pill active">🎯 左側抄底與底部概率</a>
-      <a href="#sec-institutional" class="nav-pill">📊 現貨三大法人</a>
-      <a href="#sec-futures" class="nav-pill">⚡ 期權外資與散戶反向</a>
-      <a href="#sec-macro" class="nav-pill">🌐 美國總經與風險燈號</a>
+    <nav class="section-nav" id="page-nav">
+      <a href="#bottom" class="nav-pill active" data-page="bottom">🎯 左側抄底與底部概率</a>
+      <a href="#institutional" class="nav-pill" data-page="institutional">📊 現貨三大法人</a>
+      <a href="#futures" class="nav-pill" data-page="futures">⚡ 期權外資與散戶反向</a>
+      <a href="#macro" class="nav-pill" data-page="macro">🌐 美國總經與風險燈號</a>
     </nav>
   </header>
 
   <main class="container">
     <!-- ==================== SECTION 1: LEFT-SIDE BOTTOM & DCA ==================== -->
-    <section id="sec-bottom" class="panel-section">
+    <section id="sec-bottom" class="panel-section page-active" data-page="bottom">
       <div class="section-head">
         <div>
           <h2 class="section-title">左側抄底與底部概率戰情總覽</h2>
@@ -94,7 +93,7 @@
     </section>
 
     <!-- ==================== SECTION 2: THREE MAJOR INSTITUTIONAL INVESTORS ==================== -->
-    <section id="sec-institutional" class="panel-section">
+    <section id="sec-institutional" class="panel-section" data-page="institutional">
       <div class="section-head">
         <div>
           <h2 class="section-title">台股現貨三大法人買賣超 × 加權指數</h2>
@@ -129,7 +128,9 @@
               <button class="seg-btn" data-range="66">3M</button>
               <button class="seg-btn active" data-range="132">6M</button>
               <button class="seg-btn" data-range="250">1Y</button>
-              <button class="seg-btn" data-range="9999">全部</button>
+              <button class="seg-btn" data-range="750">3Y</button>
+              <button class="seg-btn" data-range="1250">5Y</button>
+              <button class="seg-btn" data-range="99999">全部</button>
             </div>
           </div>
         </div>
@@ -166,7 +167,7 @@
     </section>
 
     <!-- ==================== SECTION 3: FUTURES & RETAIL CONTRARIAN ==================== -->
-    <section id="sec-futures" class="panel-section">
+    <section id="sec-futures" class="panel-section" data-page="futures">
       <div class="section-head">
         <div>
           <h2 class="section-title">台指期外資未平倉 × 散戶多空比反向儀表</h2>
@@ -258,7 +259,7 @@
     </section>
 
     <!-- ==================== SECTION 4: US MACRO & RISK LIGHTS ==================== -->
-    <section id="sec-macro" class="panel-section">
+    <section id="sec-macro" class="panel-section" data-page="macro">
       <div class="section-head">
         <div>
           <h2 class="section-title">美國總經與全球風險燈號</h2>
