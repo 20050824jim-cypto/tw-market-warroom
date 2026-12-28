@@ -227,7 +227,7 @@ async function fetchTwseBfiRecent(daysBack = 10) {
   return out;
 }
 
-// 4. TAIFEX Futures OI & Put/Call Ratio
+// 4. TAIFEX Futures OI & Put/Call Ratio (Primary: FinMind + TAIFEX CSV for same-day updates; Fallback: TAIFEX OpenAPI)
 async function fetchTaifexData() {
   const result = {
     date: null,
@@ -242,75 +242,148 @@ async function fetchTaifexData() {
     call_oi: null,
   };
 
+  const now = new Date();
+  const start = new Date(now);
+  start.setDate(now.getDate() - 10);
+  const startIso = fmtDate(start);
+  const endIso = fmtDate(now);
+
+  // 4A. Primary: FinMind Futures Institutional OI & Total Market OI (same-day 15:30 updates)
   try {
-    const fut = await fetchJSON('https://openapi.taifex.com.tw/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate', 12000);
-    if (Array.isArray(fut) && fut.length > 0) {
-      let mtxInstNet = 0;
-      let tmfInstNet = 0;
-      for (const r of fut) {
-        const name = String(r.ContractCode || r.ContractName || r['商品名稱'] || '');
-        const id = String(r.Item || r.Identity || r['身份別'] || '');
-        const dt = String(r.Date || r['日期'] || '');
-        if (dt && !result.date) {
-          result.date = dt.length === 8 ? `${dt.slice(0, 4)}-${dt.slice(4, 6)}-${dt.slice(6, 8)}` : dt.replace(/\//g, '-');
-        }
-        const longOi = num(r['OpenInterest(Long)'] ?? r.OpenInterestLong ?? r['多方未平倉口數']);
-        const shortOi = num(r['OpenInterest(Short)'] ?? r.OpenInterestShort ?? r['空方未平倉口數']);
-        const netOi = num(r['OpenInterest(Net)'] ?? r.OpenInterestNet ?? r['多空淨額未平倉口數']);
+    const [txInst, mtxInst, tmfInst, mtxDaily, tmfDaily] = await Promise.all([
+      fetchJSON(`https://api.finmindtrade.com/api/v4/data?dataset=TaiwanFuturesInstitutionalInvestors&data_id=TX&start_date=${startIso}&end_date=${endIso}`, 12000),
+      fetchJSON(`https://api.finmindtrade.com/api/v4/data?dataset=TaiwanFuturesInstitutionalInvestors&data_id=MTX&start_date=${startIso}&end_date=${endIso}`, 12000),
+      fetchJSON(`https://api.finmindtrade.com/api/v4/data?dataset=TaiwanFuturesInstitutionalInvestors&data_id=TMF&start_date=${startIso}&end_date=${endIso}`, 12000),
+      fetchJSON(`https://api.finmindtrade.com/api/v4/data?dataset=TaiwanFuturesDaily&data_id=MTX&start_date=${startIso}&end_date=${endIso}`, 12000),
+      fetchJSON(`https://api.finmindtrade.com/api/v4/data?dataset=TaiwanFuturesDaily&data_id=TMF&start_date=${startIso}&end_date=${endIso}`, 12000),
+    ]);
 
-        if (name.includes('臺股期貨') && (id.includes('外資') || id.includes('Foreign'))) {
-          result.tx_foreign_long = longOi;
-          result.tx_foreign_short = shortOi;
-          result.tx_foreign_net = netOi;
-        }
-        if (name.includes('小型臺指') && netOi !== null) {
-          mtxInstNet += netOi;
-        }
-        if (name.includes('微型臺指') && netOi !== null) {
-          tmfInstNet += netOi;
-        }
+    const txRows = Array.isArray(txInst?.data) ? txInst.data : [];
+    if (txRows.length > 0) {
+      const latestDate = txRows.reduce((m, r) => (r.date > m ? r.date : m), '');
+      result.date = latestDate;
+      const foreignTx = txRows.find((r) => r.date === latestDate && String(r.institutional_investors || '').includes('外資'));
+      if (foreignTx) {
+        const l = num(foreignTx.long_open_interest_balance_volume) || 0;
+        const s = num(foreignTx.short_open_interest_balance_volume) || 0;
+        result.tx_foreign_long = l;
+        result.tx_foreign_short = s;
+        result.tx_foreign_net = l - s;
       }
-      result.mtx_retail_net = -mtxInstNet;
 
-      // Get total market OI for MTX and TMF to compute Retail Long/Short Ratio
-      try {
-        const mkt = await fetchJSON('https://openapi.taifex.com.tw/v1/DailyMarketReportFut', 12000);
-        if (Array.isArray(mkt)) {
-          let mtxTotalOi = 0;
-          let tmfTotalOi = 0;
-          for (const m of mkt) {
-            const c = String(m.Contract || m['契約'] || '').trim();
-            const ses = String(m.TradingSession || m['交易時段'] || '');
-            if (ses && !ses.includes('一般') && !ses.includes('Regular')) continue;
-            const oi = num(m.OpenInterest ?? m['未沖銷契約數']) || 0;
-            if (c === 'MTX') mtxTotalOi += oi;
-            if (c === 'TMF') tmfTotalOi += oi;
-          }
-          if (mtxTotalOi > 0) {
-            result.mtx_retail_ratio = round((-mtxInstNet / mtxTotalOi) * 100, 2);
-          }
-          if (tmfTotalOi > 0) {
-            result.tmf_retail_ratio = round((-tmfInstNet / tmfTotalOi) * 100, 2);
-          }
-        }
-      } catch (e) {
-        console.warn('[WARN] TAIFEX DailyMarketReportFut:', e.message);
+      // MTX Retail Long/Short Ratio
+      const mtxInstDay = (mtxInst?.data || []).filter((r) => r.date === latestDate);
+      const mtxDailyDay = (mtxDaily?.data || []).filter(
+        (r) => r.date === latestDate && r.trading_session === 'position' && !String(r.contract_date || '').includes('/')
+      );
+      if (mtxInstDay.length > 0 && mtxDailyDay.length > 0) {
+        const mtxInstNet = mtxInstDay.reduce(
+          (acc, r) => acc + ((num(r.long_open_interest_balance_volume) || 0) - (num(r.short_open_interest_balance_volume) || 0)),
+          0
+        );
+        const mtxTotalOi = mtxDailyDay.reduce((acc, r) => acc + (num(r.open_interest) || 0), 0);
+        result.mtx_retail_net = -mtxInstNet;
+        if (mtxTotalOi > 0) result.mtx_retail_ratio = round((-mtxInstNet / mtxTotalOi) * 100, 2);
       }
+
+      // TMF Retail Long/Short Ratio
+      const tmfInstDay = (tmfInst?.data || []).filter((r) => r.date === latestDate);
+      const tmfDailyDay = (tmfDaily?.data || []).filter(
+        (r) => r.date === latestDate && r.trading_session === 'position' && !String(r.contract_date || '').includes('/')
+      );
+      if (tmfInstDay.length > 0 && tmfDailyDay.length > 0) {
+        const tmfInstNet = tmfInstDay.reduce(
+          (acc, r) => acc + ((num(r.long_open_interest_balance_volume) || 0) - (num(r.short_open_interest_balance_volume) || 0)),
+          0
+        );
+        const tmfTotalOi = tmfDailyDay.reduce((acc, r) => acc + (num(r.open_interest) || 0), 0);
+        if (tmfTotalOi > 0) result.tmf_retail_ratio = round((-tmfInstNet / tmfTotalOi) * 100, 2);
+      }
+      console.log(`[OK] FinMind TAIFEX futures (${latestDate}): TX=${result.tx_foreign_net}, MTX=${result.mtx_retail_ratio}%, TMF=${result.tmf_retail_ratio}%`);
     }
   } catch (e) {
-    console.warn('[WARN] TAIFEX Institutional Futures:', e.message);
+    console.warn('[WARN] FinMind TAIFEX futures:', e.message);
   }
 
+  // 4B. Primary: TAIFEX Official PC Ratio CSV (same-day updates)
   try {
-    const pc = await fetchJSON('https://openapi.taifex.com.tw/v1/PutCallRatio', 12000);
-    if (Array.isArray(pc) && pc.length > 0) {
-      const latest = pc[0];
-      result.pc_ratio = num(latest.PutCallOIRatio ?? latest['買賣權未平倉量比率%']);
-      result.put_oi = num(latest.PutOI ?? latest['賣權未平倉量']);
-      result.call_oi = num(latest.CallOI ?? latest['買權未平倉量']);
+    const startSlash = startIso.replace(/-/g, '/');
+    const endSlash = endIso.replace(/-/g, '/');
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
+    const res = await fetch('https://www.taifex.com.tw/cht/3/pcRatioDown', {
+      method: 'POST',
+      headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `queryStartDate=${startSlash}&queryEndDate=${endSlash}`,
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    if (res.ok) {
+      const txt = await res.text();
+      const lines = txt.split(/\r?\n/).filter((l) => /^\d{4}\/\d{1,2}\/\d{1,2},/.test(l.trim()));
+      if (lines.length > 0) {
+        const cols = lines[0].split(',');
+        // Date, PutVol, CallVol, VolRatio%, PutOI, CallOI, OIRatio%
+        const pOi = num(cols[4]);
+        const cOi = num(cols[5]);
+        const pcR = num(cols[6]);
+        if (pcR !== null) {
+          result.put_oi = pOi;
+          result.call_oi = cOi;
+          result.pc_ratio = pcR;
+          console.log(`[OK] TAIFEX PC CSV (${cols[0]}): P/C=${pcR}% (Put=${pOi}, Call=${cOi})`);
+        }
+      }
     }
   } catch (e) {
-    console.warn('[WARN] TAIFEX PutCallRatio:', e.message);
+    console.warn('[WARN] TAIFEX PC CSV:', e.message);
+  }
+
+  // 4C. Fallback: TAIFEX OpenAPI (only if primary failed)
+  if (result.tx_foreign_net === null) {
+    try {
+      const fut = await fetchJSON('https://openapi.taifex.com.tw/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate', 12000);
+      if (Array.isArray(fut) && fut.length > 0) {
+        let mtxInstNet = 0;
+        let tmfInstNet = 0;
+        for (const r of fut) {
+          const name = String(r.ContractCode || r.ContractName || r['商品名稱'] || '');
+          const id = String(r.Item || r.Identity || r['身份別'] || '');
+          const dt = String(r.Date || r['日期'] || '');
+          if (dt && !result.date) {
+            result.date = dt.length === 8 ? `${dt.slice(0, 4)}-${dt.slice(4, 6)}-${dt.slice(6, 8)}` : dt.replace(/\//g, '-');
+          }
+          const longOi = num(r['OpenInterest(Long)'] ?? r.OpenInterestLong ?? r['多方未平倉口數']);
+          const shortOi = num(r['OpenInterest(Short)'] ?? r.OpenInterestShort ?? r['空方未平倉口數']);
+          const netOi = num(r['OpenInterest(Net)'] ?? r.OpenInterestNet ?? r['多空淨額未平倉口數']);
+
+          if (name.includes('臺股期貨') && (id.includes('外資') || id.includes('Foreign'))) {
+            result.tx_foreign_long = longOi;
+            result.tx_foreign_short = shortOi;
+            result.tx_foreign_net = netOi;
+          }
+          if (name.includes('小型臺指') && netOi !== null) mtxInstNet += netOi;
+          if (name.includes('微型臺指') && netOi !== null) tmfInstNet += netOi;
+        }
+        result.mtx_retail_net = -mtxInstNet;
+      }
+    } catch (e) {
+      console.warn('[WARN] TAIFEX OpenAPI fallback:', e.message);
+    }
+  }
+
+  if (result.pc_ratio === null) {
+    try {
+      const pc = await fetchJSON('https://openapi.taifex.com.tw/v1/PutCallRatio', 12000);
+      if (Array.isArray(pc) && pc.length > 0) {
+        const latest = pc[0];
+        result.pc_ratio = num(latest.PutCallOIRatio ?? latest['買賣權未平倉量比率%']);
+        result.put_oi = num(latest.PutOI ?? latest['賣權未平倉量']);
+        result.call_oi = num(latest.CallOI ?? latest['買權未平倉量']);
+      }
+    } catch (e) {
+      console.warn('[WARN] TAIFEX PutCallRatio fallback:', e.message);
+    }
   }
 
   return result;
