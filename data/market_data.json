@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-28T08:43:02.829Z",
+  "updated_at": "2026-12-28T13:35:51.483Z",
   "data_date": "2026-12-28",
   "technicals": {
     "close": 37870.34,
@@ -91,7 +91,7 @@
       },
       {
         "label": "10Y 美債殖利率回落至 4.8% 以下",
-        "current": "5.03%",
+        "current": "5.02%",
         "passed": false
       },
       {
@@ -106,20 +106,20 @@
     "taiex": 37870.34,
     "taiex_change": -169.68,
     "foreign": {
-      "today": 14.66,
-      "d5": 719.51,
-      "d20": -18.76,
-      "d60": -20869.7,
+      "today": 17.06,
+      "d5": 721.91,
+      "d20": -16.36,
+      "d60": -20867.3,
       "streak": {
         "dir": "buy",
         "days": 3
       }
     },
     "trust": {
-      "today": 17.93,
-      "d5": -105.89,
-      "d20": 281.1,
-      "d60": 5726.9,
+      "today": 23.44,
+      "d5": -100.38,
+      "d20": 286.61,
+      "d60": 5732.41,
       "streak": {
         "dir": "buy",
         "days": 1
@@ -136,10 +136,10 @@
       }
     },
     "total": {
-      "today": 26.31,
-      "d5": 667.23,
-      "d20": 324.46,
-      "d60": -23752.62,
+      "today": 34.23,
+      "d5": 675.15,
+      "d20": 332.38,
+      "d60": -23744.7,
       "streak": {
         "dir": "buy",
         "days": 2
@@ -5462,12 +5462,12 @@
     },
     {
       "date": "2026-12-28",
-      "foreign": 14.66,
-      "trust": 17.93,
+      "foreign": 17.06,
+      "trust": 23.44,
       "dealer_self": -3.47,
       "dealer_hedge": -2.81,
       "dealer_total": -6.28,
-      "total": 26.31,
+      "total": 34.23,
       "taiex": 37870.34,
       "taiex_change": -169.68
     }
@@ -5482,7 +5482,7 @@
     "pc_ratio": 59.95,
     "put_oi": 57700,
     "call_oi": 96253,
-    "margin_balance_yi": 4203.95,
+    "margin_balance_yi": 4177.34,
     "margin_maintenance_pct": 154.46
   },
   "futures_history": [
@@ -5495,23 +5495,23 @@
   ],
   "macro": {
     "vix": {
-      "value": 17.14,
-      "change_pct": 15.65,
+      "value": 17.08,
+      "change_pct": 15.25,
       "date": "2026-12-28"
     },
     "us10y": {
-      "value": 5.03,
-      "change_pct": 0,
-      "date": "2026-12-24"
+      "value": 5.02,
+      "change_pct": -0.08,
+      "date": "2026-12-28"
     },
     "dxy": {
-      "value": 106.42,
-      "change_pct": 0.33,
+      "value": 106.34,
+      "change_pct": 0.27,
       "date": "2026-12-28"
     },
     "usdtwd": {
-      "value": 33.04,
-      "change_pct": -0.04,
+      "value": 33.06,
+      "change_pct": 0,
       "date": "2026-12-28"
     },
     "sox": {
@@ -5525,8 +5525,8 @@
       "date": "2026-12-24"
     },
     "gold": {
-      "value": 3612.2,
-      "change_pct": -0.95,
+      "value": 3599.7,
+      "change_pct": -1.29,
       "date": "2026-12-28"
     },
     "core_pce": {
