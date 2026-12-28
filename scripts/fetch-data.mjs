@@ -769,15 +769,15 @@ async function main() {
       ],
     },
     institutional_summary,
-    institutional_daily: institutional_daily.slice(-750), // keep ~3 years for fast frontend load
+    institutional_daily, // preserve full 2004-present history
     futures_chips,
     futures_history,
     macro,
   };
 
   fs.mkdirSync(path.dirname(DATA_PATH), { recursive: true });
-  fs.writeFileSync(DATA_PATH, JSON.stringify(payload, null, 2), 'utf8');
-  console.log(`[DONE] Saved ${DATA_PATH} (${institutional_daily.slice(-750).length} daily rows, latest: ${payload.data_date})`);
+  fs.writeFileSync(DATA_PATH, JSON.stringify(payload), 'utf8');
+  console.log(`[DONE] Saved ${DATA_PATH} (${institutional_daily.length} daily rows, latest: ${payload.data_date})`);
 }
 
 main().catch((err) => {
