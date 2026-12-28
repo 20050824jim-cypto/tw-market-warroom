@@ -2,6 +2,7 @@ let RAW_DATA = null;
 let INST_CHART = null;
 
 const STATE = {
+  page: 'bottom',      // bottom | institutional | futures | macro
   series: 'total',     // foreign | trust | dealer_total | total
   gran: 'day',         // day | week | month
   range: 132,          // number of daily bars before aggregation
@@ -9,6 +10,26 @@ const STATE = {
   showCum: false,
   scheme: 'tw',        // tw | intl
 };
+
+const VALID_PAGES = ['bottom', 'institutional', 'futures', 'macro'];
+
+function switchPage(page, updateHash = true) {
+  const target = VALID_PAGES.includes(page) ? page : 'bottom';
+  STATE.page = target;
+  document.querySelectorAll('#page-nav .nav-pill').forEach((el) => {
+    el.classList.toggle('active', el.dataset.page === target);
+  });
+  document.querySelectorAll('.panel-section[data-page]').forEach((sec) => {
+    sec.classList.toggle('page-active', sec.dataset.page === target);
+  });
+  if (updateHash && window.location.hash !== `#${target}`) {
+    history.pushState(null, '', `#${target}`);
+  }
+  window.scrollTo({ top: 0, behavior: 'instant' });
+  if (target === 'institutional' && RAW_DATA) {
+    requestAnimationFrame(() => renderInstChart(RAW_DATA));
+  }
+}
 
 const SERIES_LABELS = {
   foreign: '外資買賣超 (億元)',
@@ -498,7 +519,9 @@ function renderAll() {
   document.getElementById('data-date-badge').textContent = `資料基準：${RAW_DATA.data_date} ｜ 同步：${upd}`;
   renderSection1(RAW_DATA);
   renderKpiCards(RAW_DATA);
-  renderInstChart(RAW_DATA);
+  if (STATE.page === 'institutional') {
+    requestAnimationFrame(() => renderInstChart(RAW_DATA));
+  }
   renderInstTable(RAW_DATA);
   renderFuturesAndRetail(RAW_DATA);
   renderMacro(RAW_DATA);
@@ -512,6 +535,21 @@ async function loadData() {
 }
 
 function bindEvents() {
+  document.querySelectorAll('#page-nav .nav-pill').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.preventDefault();
+      switchPage(el.dataset.page, true);
+    });
+  });
+
+  window.addEventListener('hashchange', () => {
+    const h = window.location.hash.replace('#', '');
+    switchPage(h || 'bottom', false);
+  });
+
+  const initHash = window.location.hash.replace('#', '');
+  switchPage(initHash || 'bottom', false);
+
   document.getElementById('color-scheme-select').addEventListener('change', (e) => {
     STATE.scheme = e.target.value;
     document.body.className = STATE.scheme === 'tw' ? 'scheme-tw' : 'scheme-intl';
