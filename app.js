@@ -8,6 +8,7 @@ const STATE = {
   range: 132,          // number of daily bars before aggregation
   showTaiex: true,
   showCum: false,
+  logScale: false,     // logarithmic right axis for multi-decade view
   scheme: 'tw',        // tw | intl
 };
 
@@ -348,6 +349,20 @@ function renderInstChart(d) {
           titleColor: '#f5c451',
           bodyColor: '#e2e8f0',
         },
+        zoom: {
+          pan: {
+            enabled: true,
+            mode: 'x',
+          },
+          zoom: {
+            wheel: { enabled: true, speed: 0.12 },
+            pinch: { enabled: true },
+            mode: 'x',
+          },
+          limits: {
+            x: { min: 'original', max: 'original', minRange: 10 },
+          },
+        },
       },
       scales: {
         x: {
@@ -361,6 +376,7 @@ function renderInstChart(d) {
           title: { display: true, text: '億元', color: colors.text, font: { size: 11 } },
         },
         y1: {
+          type: STATE.logScale ? 'logarithmic' : 'linear',
           display: STATE.showTaiex,
           position: 'right',
           ticks: { color: colors.gold, font: { size: 11 } },
@@ -591,6 +607,32 @@ function bindEvents() {
       syncToolbarUI();
       renderInstChart(RAW_DATA);
     });
+  });
+
+  document.getElementById('btn-zoom-in').addEventListener('click', () => {
+    if (INST_CHART && INST_CHART.zoom) INST_CHART.zoom(1.35);
+  });
+  document.getElementById('btn-zoom-out').addEventListener('click', () => {
+    if (INST_CHART && INST_CHART.zoom) INST_CHART.zoom(0.74);
+  });
+  document.getElementById('btn-zoom-reset').addEventListener('click', () => {
+    if (INST_CHART && INST_CHART.resetZoom) INST_CHART.resetZoom();
+  });
+  document.getElementById('inst-chart').addEventListener('dblclick', () => {
+    if (INST_CHART && INST_CHART.resetZoom) INST_CHART.resetZoom();
+  });
+  document.getElementById('btn-log-scale').addEventListener('click', (e) => {
+    STATE.logScale = !STATE.logScale;
+    e.currentTarget.classList.toggle('active', STATE.logScale);
+    renderInstChart(RAW_DATA);
+  });
+  document.getElementById('btn-fullscreen').addEventListener('click', () => {
+    const card = document.querySelector('.chart-card');
+    if (!document.fullscreenElement) {
+      card.requestFullscreen?.();
+    } else {
+      document.exitFullscreen?.();
+    }
   });
 }
 
