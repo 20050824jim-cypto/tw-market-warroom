@@ -389,6 +389,35 @@ async function fetchTaifexData() {
   return result;
 }
 
+// 4D. Historical Foreign TX Futures OI (FinMind, backfill from 2020-01-01 or incremental 20d)
+async function fetchForeignTxHistory(existingRows = []) {
+  const now = new Date();
+  let startIso = '2020-01-01';
+  if (Array.isArray(existingRows) && existingRows.length >= 400) {
+    const start = new Date(now);
+    start.setDate(now.getDate() - 20);
+    startIso = fmtDate(start);
+  }
+  const endIso = fmtDate(now);
+  const url = `https://api.finmindtrade.com/api/v4/data?dataset=TaiwanFuturesInstitutionalInvestors&data_id=TX&start_date=${startIso}&end_date=${endIso}`;
+  const json = await fetchJSON(url, 25000);
+  const rows = Array.isArray(json?.data) ? json.data : [];
+  const out = [];
+  for (const r of rows) {
+    if (!String(r.institutional_investors || '').includes('外資')) continue;
+    const longOi = num(r.long_open_interest_balance_volume);
+    const shortOi = num(r.short_open_interest_balance_volume);
+    if (longOi === null || shortOi === null) continue;
+    out.push({
+      date: r.date,
+      long_oi: Math.round(longOi),
+      short_oi: Math.round(shortOi),
+      net_oi: Math.round(longOi - shortOi),
+    });
+  }
+  return out;
+}
+
 // 5. TWSE Margin Balance
 async function fetchTwseMargin() {
   try {
@@ -484,6 +513,7 @@ async function main() {
     finmindRes,
     twseRecentRes,
     taifexRes,
+    foreignTxHistRes,
     marginRes,
     vixRes,
     tnxRes,
@@ -501,6 +531,7 @@ async function main() {
     fetchFinMindInstitutional(),
     fetchTwseBfiRecent(12),
     fetchTaifexData(),
+    fetchForeignTxHistory(existing.foreign_tx_daily || []),
     fetchTwseMargin(),
     fetchYahooSeries('^VIX', '1mo', '1d'),
     fetchYahooSeries('^TNX', '1mo', '1d'),
@@ -682,6 +713,49 @@ async function main() {
   const futures_history = Array.from(fHistMap.values())
     .sort((a, b) => a.date.localeCompare(b.date))
     .slice(-120);
+
+  // Merge full daily Foreign TX Futures OI history (for interactive chart & 30d table)
+  const txDailyMap = new Map();
+  for (const r of existing.foreign_tx_daily || []) {
+    txDailyMap.set(r.date, { ...r });
+  }
+  if (foreignTxHistRes.status === 'fulfilled') {
+    for (const r of foreignTxHistRes.value) {
+      txDailyMap.set(r.date, { ...(txDailyMap.get(r.date) || {}), ...r });
+    }
+    console.log(`[OK] FinMind Foreign TX history rows fetched: ${foreignTxHistRes.value.length}`);
+  } else {
+    console.warn('[WARN] FinMind Foreign TX history failed:', foreignTxHistRes.reason?.message);
+  }
+  if (futures_chips.date && futures_chips.tx_foreign_long !== null && futures_chips.tx_foreign_short !== null) {
+    txDailyMap.set(futures_chips.date, {
+      date: futures_chips.date,
+      long_oi: Math.round(futures_chips.tx_foreign_long),
+      short_oi: Math.round(futures_chips.tx_foreign_short),
+      net_oi: Math.round(futures_chips.tx_foreign_net),
+    });
+  }
+
+  const instTaiexMap = new Map();
+  for (const r of institutional_daily) {
+    if (r.taiex !== null && r.taiex !== undefined) instTaiexMap.set(r.date, r.taiex);
+  }
+  const txSorted = Array.from(txDailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+  const foreign_tx_daily = txSorted.map((r, i) => {
+    const prev = i > 0 ? txSorted[i - 1] : null;
+    const px = taiexMap.get(r.date)?.close ?? instTaiexMap.get(r.date) ?? r.taiex ?? null;
+    return {
+      date: r.date,
+      long_oi: r.long_oi,
+      short_oi: r.short_oi,
+      net_oi: r.net_oi,
+      long_change: prev ? r.long_oi - prev.long_oi : 0,
+      short_change: prev ? r.short_oi - prev.short_oi : 0,
+      net_change: prev ? r.net_oi - prev.net_oi : 0,
+      taiex: px,
+    };
+  });
+  console.log(`[OK] Foreign TX daily total rows: ${foreign_tx_daily.length}`);
 
   // Macro & Risk helper
   function latestYahoo(res, fallback) {
@@ -888,6 +962,7 @@ async function main() {
     institutional_daily, // preserve full 2004-present history
     futures_chips,
     futures_history,
+    foreign_tx_daily,
     macro,
   };
 

@@ -1,5 +1,6 @@
 let RAW_DATA = null;
 let INST_CHART = null;
+let FUT_CHART = null;
 let CHART_ROWS = [];
 let yBounds = [null, null, null];
 
@@ -12,6 +13,9 @@ const STATE = {
   showCum: false,
   logScale: false,     // logarithmic right axis for multi-decade view
   scheme: 'tw',        // tw | intl
+  futMode: 'split',    // split | net | chg
+  futRange: 132,       // number of trading days for futures chart
+  showFutTaiex: true,
 };
 
 const VALID_PAGES = ['bottom', 'institutional', 'futures', 'macro'];
@@ -31,6 +35,9 @@ function switchPage(page, updateHash = true) {
   window.scrollTo({ top: 0, behavior: 'instant' });
   if (target === 'institutional' && RAW_DATA) {
     requestAnimationFrame(() => renderInstChart(RAW_DATA));
+  }
+  if (target === 'futures' && RAW_DATA) {
+    requestAnimationFrame(() => renderFuturesTxChart(RAW_DATA));
   }
 }
 
@@ -621,6 +628,237 @@ function renderFuturesAndRetail(d) {
   document.getElementById('maint-marker').style.left = `${mPct}%`;
 }
 
+function fmtSignedInt(v) {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '--';
+  const r = Math.round(v);
+  return `${r > 0 ? '+' : ''}${r.toLocaleString('en-US')}`;
+}
+
+function renderFuturesTxChart(d) {
+  const el = document.getElementById('fut-tx-chart');
+  if (!el) return;
+  const rows = Array.isArray(d.foreign_tx_daily) ? d.foreign_tx_daily : [];
+  if (rows.length === 0) return;
+
+  if (!FUT_CHART) {
+    FUT_CHART = echarts.init(el);
+    window.addEventListener('resize', () => FUT_CHART && FUT_CHART.resize());
+  }
+
+  const colors = getColors();
+  const dates = rows.map((r) => r.date);
+  const taiexVals = rows.map((r) => (r.taiex !== null && r.taiex !== undefined ? r.taiex : null));
+
+  const totalLen = rows.length;
+  const want = Math.min(STATE.futRange, totalLen);
+  const startPct = totalLen > 0 ? Math.max(0, ((totalLen - want) / totalLen) * 100) : 0;
+
+  let series = [];
+  let yLeftName = '口數 (口)';
+
+  if (STATE.futMode === 'split') {
+    series = [
+      {
+        name: '外資多單',
+        type: 'bar',
+        stack: 'oi',
+        large: true,
+        barMaxWidth: 14,
+        itemStyle: { color: colors.pos },
+        data: rows.map((r) => r.long_oi),
+      },
+      {
+        name: '外資空單',
+        type: 'bar',
+        stack: 'oi',
+        large: true,
+        barMaxWidth: 14,
+        itemStyle: { color: colors.neg },
+        data: rows.map((r) => -Math.abs(r.short_oi)),
+      },
+      {
+        name: '淨未平倉',
+        type: 'line',
+        showSymbol: false,
+        smooth: false,
+        lineStyle: { color: colors.cyan, width: 1.8 },
+        itemStyle: { color: colors.cyan },
+        data: rows.map((r) => r.net_oi),
+      },
+    ];
+  } else if (STATE.futMode === 'net') {
+    yLeftName = '淨未平倉 (口)';
+    series = [
+      {
+        name: '淨多單',
+        type: 'bar',
+        stack: 'net',
+        large: true,
+        barMaxWidth: 14,
+        itemStyle: { color: colors.pos },
+        data: rows.map((r) => (r.net_oi >= 0 ? r.net_oi : '-')),
+      },
+      {
+        name: '淨空單',
+        type: 'bar',
+        stack: 'net',
+        large: true,
+        barMaxWidth: 14,
+        itemStyle: { color: colors.neg },
+        data: rows.map((r) => (r.net_oi < 0 ? r.net_oi : '-')),
+      },
+    ];
+  } else {
+    yLeftName = '單日淨增減 (口)';
+    series = [
+      {
+        name: '偏多增減 (+)',
+        type: 'bar',
+        stack: 'chg',
+        large: true,
+        barMaxWidth: 14,
+        itemStyle: { color: colors.pos },
+        data: rows.map((r) => (r.net_change >= 0 ? r.net_change : '-')),
+      },
+      {
+        name: '偏空增減 (-)',
+        type: 'bar',
+        stack: 'chg',
+        large: true,
+        barMaxWidth: 14,
+        itemStyle: { color: colors.neg },
+        data: rows.map((r) => (r.net_change < 0 ? r.net_change : '-')),
+      },
+    ];
+  }
+
+  if (STATE.showFutTaiex) {
+    series.push({
+      name: '加權指數',
+      type: 'line',
+      yAxisIndex: 1,
+      showSymbol: false,
+      smooth: false,
+      lineStyle: { color: colors.gold, width: 1.8 },
+      itemStyle: { color: colors.gold },
+      connectNulls: true,
+      data: taiexVals,
+    });
+  }
+
+  FUT_CHART.setOption(
+    {
+      backgroundColor: 'transparent',
+      animationDuration: 260,
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'cross', lineStyle: { color: 'rgba(245,196,81,0.5)' } },
+        backgroundColor: 'rgba(13, 17, 26, 0.95)',
+        borderColor: '#2a354b',
+        textStyle: { color: '#e6ecf5', fontSize: 12, fontFamily: 'JetBrains Mono, monospace' },
+        formatter: (params) => {
+          if (!params || !params.length) return '';
+          const idx = params[0].dataIndex;
+          const r = rows[idx];
+          if (!r) return '';
+          const netColor = r.net_oi >= 0 ? colors.pos : colors.neg;
+          const chgColor = r.net_change >= 0 ? colors.pos : colors.neg;
+          let html = `<div style="font-weight:700;margin-bottom:5px;color:#f5c451">${r.date}</div>`;
+          html += `<div>外資多單：<span style="color:${colors.pos};font-weight:700">${fmtInt(r.long_oi)} 口</span> <span style="color:#8b97ad">(${fmtSignedInt(r.long_change)})</span></div>`;
+          html += `<div>外資空單：<span style="color:${colors.neg};font-weight:700">${fmtInt(r.short_oi)} 口</span> <span style="color:#8b97ad">(${fmtSignedInt(r.short_change)})</span></div>`;
+          html += `<div>淨未平倉：<span style="color:${netColor};font-weight:700">${fmtSignedInt(r.net_oi)} 口</span></div>`;
+          html += `<div>單日淨增減：<span style="color:${chgColor};font-weight:700">${fmtSignedInt(r.net_change)} 口</span></div>`;
+          if (r.taiex !== null && r.taiex !== undefined) {
+            html += `<div style="margin-top:4px;border-top:1px solid #222b3d;padding-top:4px">加權指數：<span style="color:${colors.gold};font-weight:700">${r.taiex.toLocaleString('en-US', { minimumFractionDigits: 2 })}</span></div>`;
+          }
+          return html;
+        },
+      },
+      legend: {
+        top: 2,
+        left: 'center',
+        textStyle: { color: '#b4c0d4', fontSize: 12 },
+        itemWidth: 14,
+        itemHeight: 8,
+      },
+      grid: { left: 68, right: STATE.showFutTaiex ? 72 : 24, top: 40, bottom: 72 },
+      xAxis: {
+        type: 'category',
+        data: dates,
+        axisLine: { lineStyle: { color: colors.grid } },
+        axisLabel: { color: colors.text, fontSize: 11 },
+      },
+      yAxis: [
+        {
+          type: 'value',
+          name: yLeftName,
+          nameTextStyle: { color: colors.text, fontSize: 11 },
+          axisLabel: {
+            color: colors.text,
+            fontSize: 11,
+            formatter: (v) => {
+              const abs = Math.abs(v);
+              if (abs >= 10000) return `${(v / 10000).toFixed(abs % 10000 === 0 ? 0 : 1)}萬`;
+              return `${v}`;
+            },
+          },
+          splitLine: { lineStyle: { color: colors.grid } },
+        },
+        {
+          type: 'value',
+          name: '加權指數',
+          show: STATE.showFutTaiex,
+          scale: true,
+          nameTextStyle: { color: colors.gold, fontSize: 11 },
+          axisLabel: { color: colors.gold, fontSize: 11 },
+          splitLine: { show: false },
+        },
+      ],
+      dataZoom: [
+        { type: 'inside', start: startPct, end: 100 },
+        {
+          type: 'slider',
+          height: 22,
+          bottom: 14,
+          start: startPct,
+          end: 100,
+          borderColor: '#222b3d',
+          backgroundColor: '#0d111a',
+          fillerColor: 'rgba(245, 196, 81, 0.16)',
+          handleStyle: { color: '#f5c451' },
+          textStyle: { color: '#8b97ad', fontSize: 10 },
+        },
+      ],
+      series,
+    },
+    { notMerge: true }
+  );
+  FUT_CHART.resize();
+}
+
+function renderFuturesTxTable(d) {
+  const tbody = document.getElementById('fut-tx-table-body');
+  if (!tbody) return;
+  const rows = Array.isArray(d.foreign_tx_daily) ? d.foreign_tx_daily : [];
+  const recent = rows.slice(-30).reverse();
+  const hint = document.getElementById('fut-table-row-hint');
+  if (hint) hint.textContent = `顯示最近 ${recent.length} 個交易日（共收錄 ${rows.length.toLocaleString('en-US')} 日）`;
+
+  tbody.innerHTML = recent
+    .map(
+      (r) => `
+      <tr>
+        <td>${r.date}</td>
+        <td class="pos">${fmtInt(r.long_oi)}</td>
+        <td class="neg">${fmtInt(r.short_oi)}</td>
+        <td class="${valClass(r.net_oi)}"><strong>${fmtSignedInt(r.net_oi)}</strong></td>
+        <td class="${valClass(r.net_change)}">${fmtSignedInt(r.net_change)}</td>
+        <td>${r.taiex !== null && r.taiex !== undefined ? r.taiex.toLocaleString('en-US', { minimumFractionDigits: 2 }) : '--'}</td>
+      </tr>`
+    )
+    .join('');
+}
+
 function renderMacro(d) {
   const m = d.macro;
   const vixLamp = m.vix.value >= 30 ? 'red' : m.vix.value >= 20 ? 'yellow' : 'green';
@@ -664,6 +902,12 @@ function syncToolbarUI() {
   document.querySelectorAll('#range-btns .seg-btn').forEach((b) => {
     b.classList.toggle('active', Number(b.dataset.range) === STATE.range);
   });
+  document.querySelectorAll('#fut-mode-btns .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mode === STATE.futMode);
+  });
+  document.querySelectorAll('#fut-range-btns .seg-btn').forEach((b) => {
+    b.classList.toggle('active', Number(b.dataset.range) === STATE.futRange);
+  });
 }
 
 function renderAll() {
@@ -677,6 +921,10 @@ function renderAll() {
   }
   renderInstTable(RAW_DATA);
   renderFuturesAndRetail(RAW_DATA);
+  renderFuturesTxTable(RAW_DATA);
+  if (STATE.page === 'futures') {
+    requestAnimationFrame(() => renderFuturesTxChart(RAW_DATA));
+  }
   renderMacro(RAW_DATA);
 }
 
@@ -743,6 +991,28 @@ function bindEvents() {
       STATE.range = Number(b.dataset.range);
       syncToolbarUI();
       renderInstChart(RAW_DATA);
+    });
+  });
+
+  const chkFutTaiex = document.getElementById('chk-fut-taiex');
+  if (chkFutTaiex) {
+    chkFutTaiex.addEventListener('change', (e) => {
+      STATE.showFutTaiex = e.target.checked;
+      if (RAW_DATA) renderFuturesTxChart(RAW_DATA);
+    });
+  }
+  document.querySelectorAll('#fut-mode-btns .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      STATE.futMode = b.dataset.mode;
+      syncToolbarUI();
+      if (RAW_DATA) renderFuturesTxChart(RAW_DATA);
+    });
+  });
+  document.querySelectorAll('#fut-range-btns .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      STATE.futRange = Number(b.dataset.range);
+      syncToolbarUI();
+      if (RAW_DATA) renderFuturesTxChart(RAW_DATA);
     });
   });
 

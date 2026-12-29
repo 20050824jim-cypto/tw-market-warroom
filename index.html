@@ -274,6 +274,57 @@
           </div>
         </div>
       </div>
+
+      <!-- Interactive Foreign TX Futures Chart Card -->
+      <div class="card chart-card fut-chart-card">
+        <div class="card-title-row">
+          <span class="card-label">外資大台指期（TX）多單 / 空單未平倉口數 × 加權指數</span>
+          <label class="chk-label"><input type="checkbox" id="chk-fut-taiex" checked /> 疊加加權指數</label>
+        </div>
+        <div class="chart-toolbar">
+          <div class="btn-group" id="fut-mode-btns">
+            <button class="seg-btn active" data-mode="split">多單 vs 空單 (口)</button>
+            <button class="seg-btn" data-mode="net">淨未平倉 (口)</button>
+            <button class="seg-btn" data-mode="chg">單日增減 (口)</button>
+          </div>
+          <div class="toolbar-right">
+            <div class="btn-group" id="fut-range-btns">
+              <button class="seg-btn" data-range="22">1M</button>
+              <button class="seg-btn" data-range="66">3M</button>
+              <button class="seg-btn active" data-range="132">6M</button>
+              <button class="seg-btn" data-range="250">1Y</button>
+              <button class="seg-btn" data-range="750">3Y</button>
+              <button class="seg-btn" data-range="99999">全部</button>
+            </div>
+          </div>
+        </div>
+        <div class="fut-chart-stage">
+          <div id="fut-tx-chart"></div>
+        </div>
+      </div>
+
+      <!-- Foreign TX Detail Table -->
+      <div class="card table-card fut-table-card">
+        <div class="card-title-row">
+          <span class="card-label">外資大台指期（TX）多空口數明細（單位：口）</span>
+          <span class="card-hint" id="fut-table-row-hint">顯示最近 30 個交易日</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>日期</th>
+                <th>外資多單 (口)</th>
+                <th>外資空單 (口)</th>
+                <th>淨未平倉 (口)</th>
+                <th>單日淨增減 (口)</th>
+                <th>加權指數</th>
+              </tr>
+            </thead>
+            <tbody id="fut-tx-table-body"></tbody>
+          </table>
+        </div>
+      </div>
     </section>
 
     <!-- ==================== SECTION 4: US MACRO & RISK LIGHTS ==================== -->
