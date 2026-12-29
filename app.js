@@ -1,5 +1,7 @@
 let RAW_DATA = null;
 let INST_CHART = null;
+let CHART_ROWS = [];
+let yBounds = [null, null, null];
 
 const STATE = {
   page: 'bottom',      // bottom | institutional | futures | macro
@@ -9,7 +11,6 @@ const STATE = {
   showTaiex: true,
   showCum: false,
   logScale: false,     // logarithmic right axis for multi-decade view
-  zoomMode: 'xy',      // xy | x | y
   scheme: 'tw',        // tw | intl
 };
 
@@ -278,9 +279,26 @@ function renderKpiCards(d) {
   });
 }
 
-function renderInstChart(d) {
-  const sliced = d.institutional_daily.slice(-STATE.range);
-  const rows = aggregateRows(sliced, STATE.gran);
+function getRangeZoom(rows) {
+  if (!rows.length) return { start: 0, end: 100 };
+  const lastIdx = rows.length - 1;
+  if (STATE.range >= 99999) return { startValue: 0, endValue: lastIdx };
+  const approxPerDay = STATE.gran === 'month' ? 21 : STATE.gran === 'week' ? 5 : 1;
+  const bars = Math.max(8, Math.round(STATE.range / approxPerDay));
+  const startIdx = Math.max(0, lastIdx - bars + 1);
+  return { startValue: startIdx, endValue: lastIdx };
+}
+
+function renderInstChart(d, keepZoom = false) {
+  const chartEl = document.getElementById('inst-chart');
+  if (!chartEl || typeof echarts === 'undefined') return;
+  if (!INST_CHART) {
+    INST_CHART = echarts.init(chartEl);
+    window.addEventListener('resize', () => INST_CHART && INST_CHART.resize());
+  }
+
+  const rows = aggregateRows(d.institutional_daily, STATE.gran);
+  CHART_ROWS = rows;
   const labels = rows.map((r) => r.date);
   const vals = rows.map((r) => r[STATE.series] || 0);
   const taiexVals = rows.map((r) => r.taiex);
@@ -292,100 +310,161 @@ function renderInstChart(d) {
     return Math.round(cum * 100) / 100;
   });
 
-  const datasets = [
+  let zoom = {};
+  if (keepZoom) {
+    const dz = INST_CHART.getOption()?.dataZoom?.[0];
+    if (dz) zoom = { start: dz.start, end: dz.end };
+  } else {
+    zoom = getRangeZoom(rows);
+  }
+
+  INST_CHART.setOption(
     {
-      type: 'bar',
-      label: SERIES_LABELS[STATE.series],
-      data: vals,
-      backgroundColor: vals.map((v) => (v >= 0 ? colors.pos : colors.neg)),
-      borderRadius: 2,
-      yAxisID: 'y',
-      order: 3,
-    },
-  ];
-
-  if (STATE.showCum) {
-    datasets.push({
-      type: 'line',
-      label: '區間累計買賣超 (億元)',
-      data: cumVals,
-      borderColor: colors.cyan,
-      borderWidth: 2,
-      pointRadius: 0,
-      tension: 0.2,
-      yAxisID: 'y',
-      order: 2,
-    });
-  }
-
-  if (STATE.showTaiex) {
-    datasets.push({
-      type: 'line',
-      label: '加權指數',
-      data: taiexVals,
-      borderColor: colors.gold,
-      borderWidth: 2,
-      pointRadius: 0,
-      tension: 0.15,
-      yAxisID: 'y1',
-      order: 1,
-    });
-  }
-
-  const ctx = document.getElementById('inst-chart').getContext('2d');
-  if (INST_CHART) INST_CHART.destroy();
-
-  INST_CHART = new Chart(ctx, {
-    data: { labels, datasets },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      interaction: { mode: 'index', intersect: false },
-      plugins: {
-        legend: { labels: { color: '#cbd5e1', boxWidth: 12, font: { size: 12 } } },
-        tooltip: {
-          backgroundColor: 'rgba(11,14,20,0.95)',
-          borderColor: '#334155',
-          borderWidth: 1,
-          titleColor: '#f5c451',
-          bodyColor: '#e2e8f0',
-        },
-        zoom: {
-          pan: {
-            enabled: true,
-            mode: STATE.zoomMode,
-          },
-          zoom: {
-            wheel: { enabled: true, speed: 0.12 },
-            pinch: { enabled: true },
-            mode: STATE.zoomMode,
-          },
-          limits: {
-            x: { min: 'original', max: 'original', minRange: 10 },
-          },
+      backgroundColor: 'transparent',
+      animation: false,
+      legend: {
+        top: 0,
+        textStyle: { color: '#9aa0ad' },
+        data: ['買超', '賣超', ...(STATE.showTaiex ? ['加權指數'] : []), ...(STATE.showCum ? ['累計買賣超'] : [])],
+      },
+      grid: { left: 70, right: 82, top: 40, bottom: 80 },
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'cross', crossStyle: { color: '#4a5266' } },
+        backgroundColor: '#121722',
+        borderColor: '#222b3d',
+        textStyle: { color: '#e8edf5' },
+        formatter: (ps) => {
+          if (!ps?.length) return '';
+          const i = ps[0].dataIndex;
+          const r = CHART_ROWS[i];
+          if (!r) return '';
+          const cCol = (v) => (v >= 0 ? colors.pos : colors.neg);
+          let h = `<div style="min-width:190px"><b>${r.date}</b>`;
+          const rowHtml = (lbl, valHtml, bold) =>
+            `<div style="display:flex;justify-content:space-between;gap:14px;margin-top:2px"><span style="${bold ? 'color:#fff;font-weight:700' : ''}">${lbl}</span><span>${valHtml}</span></div>`;
+          for (const [k, nm] of Object.entries(SERIES_LABELS)) {
+            const v = r[k] ?? 0;
+            h += rowHtml(nm.replace(' (億元)', ''), `<span style="color:${cCol(v)}">${fmtSigned(v, 2, ' 億')}</span>`, k === STATE.series);
+          }
+          if (STATE.showCum && cumVals[i] != null) {
+            h += rowHtml('區間累計', `<span style="color:${cCol(cumVals[i])}">${fmtSigned(cumVals[i], 2, ' 億')}</span>`, false);
+          }
+          if (r.taiex != null) {
+            h += rowHtml('加權指數', `<span style="color:#f5c451">${r.taiex.toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>`, false);
+          }
+          return h + '</div>';
         },
       },
-      scales: {
-        x: {
-          ticks: { color: colors.text, maxTicksLimit: 10, font: { size: 11 } },
-          grid: { display: false },
+      xAxis: {
+        type: 'category',
+        data: labels,
+        axisLine: { lineStyle: { color: '#222b3d' } },
+        axisLabel: { color: colors.text },
+      },
+      yAxis: [
+        {
+          type: 'value',
+          name: '億元',
+          nameTextStyle: { color: colors.text },
+          min: yBounds[0] ? yBounds[0][0] : null,
+          max: yBounds[0] ? yBounds[0][1] : null,
+          axisLabel: { color: colors.text, formatter: (v) => Math.round(v).toLocaleString() },
+          splitLine: { lineStyle: { color: 'rgba(139, 151, 173, 0.12)' } },
         },
-        y: {
-          position: 'left',
-          ticks: { color: colors.text, font: { size: 11 } },
-          grid: { color: colors.grid },
-          title: { display: true, text: '億元', color: colors.text, font: { size: 11 } },
-        },
-        y1: {
-          type: STATE.logScale ? 'logarithmic' : 'linear',
-          display: STATE.showTaiex,
+        {
+          type: STATE.logScale ? 'log' : 'value',
+          scale: true,
+          show: STATE.showTaiex,
           position: 'right',
-          ticks: { color: colors.gold, font: { size: 11 } },
-          grid: { drawOnChartArea: false },
+          min: yBounds[1] ? yBounds[1][0] : null,
+          max: yBounds[1] ? yBounds[1][1] : null,
+          axisLabel: { color: colors.gold, formatter: (v) => Math.round(v).toLocaleString() },
+          splitLine: { show: false },
         },
-      },
+        {
+          type: 'value',
+          show: false,
+          scale: false,
+          min: yBounds[2] ? yBounds[2][0] : null,
+          max: yBounds[2] ? yBounds[2][1] : null,
+        },
+      ],
+      dataZoom: [
+        { type: 'inside', minValueSpan: 8, zoomOnMouseWheel: true, moveOnMouseMove: true, moveOnMouseWheel: false, ...zoom },
+        {
+          type: 'slider',
+          height: 24,
+          bottom: 20,
+          minValueSpan: 8,
+          borderColor: '#222b3d',
+          textStyle: { color: colors.text },
+          fillerColor: 'rgba(245, 196, 81, 0.12)',
+          dataBackground: { lineStyle: { color: '#3a4152' }, areaStyle: { color: '#171e2d' } },
+          ...zoom,
+        },
+      ],
+      series: [
+        {
+          name: '買超',
+          type: 'bar',
+          stack: 'v',
+          large: true,
+          barMaxWidth: 14,
+          itemStyle: { color: colors.pos },
+          data: vals.map((v) => (v > 0 ? +v.toFixed(2) : '-')),
+        },
+        {
+          name: '賣超',
+          type: 'bar',
+          stack: 'v',
+          large: true,
+          barMaxWidth: 14,
+          itemStyle: { color: colors.neg },
+          data: vals.map((v) => (v < 0 ? +v.toFixed(2) : '-')),
+        },
+        ...(STATE.showTaiex
+          ? [{
+              name: '加權指數',
+              type: 'line',
+              yAxisIndex: 1,
+              showSymbol: false,
+              smooth: false,
+              lineStyle: { color: colors.gold, width: 1.8 },
+              itemStyle: { color: colors.gold },
+              connectNulls: true,
+              data: taiexVals,
+            }]
+          : []),
+        ...(STATE.showCum
+          ? [{
+              name: '累計買賣超',
+              type: 'line',
+              yAxisIndex: 2,
+              showSymbol: false,
+              lineStyle: { color: colors.cyan, width: 1.6, type: 'dashed' },
+              itemStyle: { color: colors.cyan },
+              data: cumVals,
+            }]
+          : []),
+      ],
     },
-  });
+    { notMerge: true }
+  );
+  INST_CHART.resize();
+  syncAxisUi();
+}
+
+function syncAxisUi() {
+  const btnLog = document.getElementById('btnLog');
+  const btnAuto = document.getElementById('btnAuto');
+  const yRight = document.getElementById('yAxisRight');
+  if (!btnLog || !btnAuto || !yRight) return;
+  const isAuto = !yBounds[0] && !yBounds[1] && !yBounds[2];
+  btnAuto.classList.toggle('active', isAuto);
+  btnLog.classList.toggle('active', !!STATE.logScale);
+  yRight.style.display = STATE.showTaiex ? '' : 'none';
+  btnLog.style.display = STATE.showTaiex ? '' : 'none';
 }
 
 function renderInstTable(d) {
@@ -610,118 +689,216 @@ function bindEvents() {
     });
   });
 
-  document.getElementById('btn-axis-mode').addEventListener('click', (e) => {
-    const order = ['xy', 'x', 'y'];
-    const next = order[(order.indexOf(STATE.zoomMode) + 1) % order.length];
-    STATE.zoomMode = next;
-    e.currentTarget.textContent = next.toUpperCase();
-    renderInstChart(RAW_DATA);
+  // ---- TradingView-style Y-axis / X-axis drag & wheel scaling + 2D pan ----
+  function getAxisExtent(idx) {
+    if (yBounds[idx]) return [...yBounds[idx]];
+    try {
+      const ext = INST_CHART?.getModel()?.getComponent('yAxis', idx)?.axis?.scale?.getExtent();
+      if (ext && Number.isFinite(ext[0]) && Number.isFinite(ext[1]) && ext[1] > ext[0]) return [ext[0], ext[1]];
+    } catch {}
+    return idx === 1 ? [10000, 50000] : [-3000, 3000];
+  }
+
+  function applyYBounds() {
+    if (!INST_CHART) return;
+    INST_CHART.setOption({
+      yAxis: [
+        yBounds[0] ? { min: yBounds[0][0], max: yBounds[0][1] } : { min: null, max: null },
+        yBounds[1] ? { min: yBounds[1][0], max: yBounds[1][1] } : { min: null, max: null },
+        yBounds[2] ? { min: yBounds[2][0], max: yBounds[2][1] } : { min: null, max: null },
+      ],
+    });
+    syncAxisUi();
+  }
+
+  function scaleExtent(ext, factor, isLog) {
+    if (isLog) {
+      const a = Math.log(Math.max(ext[0], 100));
+      const b = Math.log(Math.max(ext[1], 101));
+      const mid = (a + b) / 2;
+      const half = Math.max(0.02, ((b - a) / 2) * factor);
+      return [Math.max(100, Math.exp(mid - half)), Math.exp(mid + half)];
+    }
+    const mid = (ext[0] + ext[1]) / 2;
+    const half = Math.max(1, ((ext[1] - ext[0]) / 2) * factor);
+    return [mid - half, mid + half];
+  }
+
+  function panExtent(ext, dy, plotH, isLog) {
+    const ratio = dy / Math.max(plotH, 100);
+    if (isLog) {
+      const a = Math.log(Math.max(ext[0], 100));
+      const b = Math.log(Math.max(ext[1], 101));
+      const d = (b - a) * ratio;
+      return [Math.max(100, Math.exp(a + d)), Math.exp(b + d)];
+    }
+    const d = (ext[1] - ext[0]) * ratio;
+    return [ext[0] + d, ext[1] + d];
+  }
+
+  function bindYAxisControl(el, idx) {
+    let drag = null;
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+    el.addEventListener('pointerdown', (e) => {
+      if ((e.button !== 0 && e.button !== 2) || !INST_CHART) return;
+      e.preventDefault();
+      el.setPointerCapture(e.pointerId);
+      el.classList.add('dragging');
+      drag = {
+        y0: e.clientY,
+        ext0: getAxisExtent(0),
+        ext1: STATE.showTaiex ? getAxisExtent(1) : null,
+        ext2: STATE.showCum ? getAxisExtent(2) : null,
+        syncAll: idx === 1,
+        pan: e.shiftKey || e.button === 2,
+        h: el.clientHeight,
+      };
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const dy = e.clientY - drag.y0;
+      const factor = Math.exp(dy * 0.006);
+      if (drag.syncAll) {
+        if (drag.pan) {
+          yBounds[0] = panExtent(drag.ext0, dy, drag.h, false);
+          if (drag.ext1) yBounds[1] = panExtent(drag.ext1, dy, drag.h, STATE.logScale);
+          if (drag.ext2) yBounds[2] = panExtent(drag.ext2, dy, drag.h, false);
+        } else {
+          yBounds[0] = scaleExtent(drag.ext0, factor, false);
+          if (drag.ext1) yBounds[1] = scaleExtent(drag.ext1, factor, STATE.logScale);
+          if (drag.ext2) yBounds[2] = scaleExtent(drag.ext2, factor, false);
+        }
+      } else {
+        yBounds[0] = drag.pan ? panExtent(drag.ext0, dy, drag.h, false) : scaleExtent(drag.ext0, factor, false);
+      }
+      applyYBounds();
+    });
+    const endDrag = () => { drag = null; el.classList.remove('dragging'); };
+    el.addEventListener('pointerup', endDrag);
+    el.addEventListener('pointercancel', endDrag);
+    el.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const factor = Math.exp(e.deltaY * 0.0012);
+      if (idx === 1) {
+        yBounds[0] = scaleExtent(getAxisExtent(0), factor, false);
+        if (STATE.showTaiex) yBounds[1] = scaleExtent(getAxisExtent(1), factor, STATE.logScale);
+        if (STATE.showCum) yBounds[2] = scaleExtent(getAxisExtent(2), factor, false);
+      } else {
+        yBounds[0] = scaleExtent(getAxisExtent(0), factor, false);
+      }
+      applyYBounds();
+    }, { passive: false });
+    el.addEventListener('dblclick', () => {
+      yBounds = [null, null, null];
+      applyYBounds();
+    });
+  }
+  bindYAxisControl(document.getElementById('yAxisLeft'), 0);
+  bindYAxisControl(document.getElementById('yAxisRight'), 1);
+
+  const xAxisDragEl = document.getElementById('xAxisDrag');
+  let xDrag = null;
+  xAxisDragEl.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !INST_CHART) return;
+    e.preventDefault();
+    xAxisDragEl.setPointerCapture(e.pointerId);
+    xAxisDragEl.classList.add('dragging');
+    const dz = INST_CHART.getOption()?.dataZoom?.[0] || { start: 0, end: 100 };
+    xDrag = { x0: e.clientX, start0: dz.start ?? 0, end0: dz.end ?? 100 };
+  });
+  xAxisDragEl.addEventListener('pointermove', (e) => {
+    if (!xDrag || !INST_CHART) return;
+    const dx = e.clientX - xDrag.x0;
+    const factor = Math.exp(-dx * 0.004);
+    const mid = (xDrag.start0 + xDrag.end0) / 2;
+    const minSpan = (8 / Math.max(1, CHART_ROWS.length)) * 100;
+    const half = Math.max(minSpan / 2, Math.min(50, ((xDrag.end0 - xDrag.start0) / 2) * factor));
+    let s = mid - half, en = mid + half;
+    if (s < 0) { en -= s; s = 0; }
+    if (en > 100) { s = Math.max(0, s - (en - 100)); en = 100; }
+    INST_CHART.dispatchAction({ type: 'dataZoom', start: s, end: en });
+  });
+  const endXDrag = () => { xDrag = null; xAxisDragEl.classList.remove('dragging'); };
+  xAxisDragEl.addEventListener('pointerup', endXDrag);
+  xAxisDragEl.addEventListener('pointercancel', endXDrag);
+  xAxisDragEl.addEventListener('dblclick', () => {
+    if (INST_CHART) INST_CHART.dispatchAction({ type: 'dataZoom', ...getRangeZoom(CHART_ROWS) });
   });
 
-  document.getElementById('btn-zoom-in').addEventListener('click', () => {
-    if (INST_CHART && INST_CHART.zoom) {
-      const z = STATE.zoomMode === 'xy' ? { x: 1.35, y: 1.35 } : STATE.zoomMode === 'x' ? { x: 1.35, y: 1 } : { x: 1, y: 1.35 };
-      INST_CHART.zoom(z);
-    }
-  });
-  document.getElementById('btn-zoom-out').addEventListener('click', () => {
-    if (INST_CHART && INST_CHART.zoom) {
-      const z = STATE.zoomMode === 'xy' ? { x: 0.74, y: 0.74 } : STATE.zoomMode === 'x' ? { x: 0.74, y: 1 } : { x: 1, y: 0.74 };
-      INST_CHART.zoom(z);
-    }
-  });
-  document.getElementById('btn-y-in').addEventListener('click', () => {
-    if (INST_CHART && INST_CHART.zoom) INST_CHART.zoom({ x: 1, y: 1.35 });
-  });
-  document.getElementById('btn-y-out').addEventListener('click', () => {
-    if (INST_CHART && INST_CHART.zoom) INST_CHART.zoom({ x: 1, y: 0.74 });
-  });
-  document.getElementById('btn-zoom-reset').addEventListener('click', () => {
-    if (INST_CHART) {
-      delete INST_CHART.options.scales.y.min;
-      delete INST_CHART.options.scales.y.max;
-      delete INST_CHART.options.scales.y1.min;
-      delete INST_CHART.options.scales.y1.max;
-      if (INST_CHART.resetZoom) INST_CHART.resetZoom();
-      INST_CHART.update();
-    }
-  });
-  document.getElementById('inst-chart').addEventListener('dblclick', () => {
-    if (INST_CHART) {
-      delete INST_CHART.options.scales.y.min;
-      delete INST_CHART.options.scales.y.max;
-      delete INST_CHART.options.scales.y1.min;
-      delete INST_CHART.options.scales.y1.max;
-      if (INST_CHART.resetZoom) INST_CHART.resetZoom();
-      INST_CHART.update();
-    }
-  });
-
-  // TradingView-style direct vertical-axis drag & wheel scaling on left (y) / right (y1) axis gutters
-  const chartCanvas = document.getElementById('inst-chart');
-  let yDrag = null;
-  chartCanvas.addEventListener('mousedown', (e) => {
-    if (!INST_CHART || !INST_CHART.chartArea) return;
-    const rect = chartCanvas.getBoundingClientRect();
+  // Main plot 2D pan
+  const chartEl = document.getElementById('inst-chart');
+  let chartPan = null;
+  chartEl.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !INST_CHART) return;
+    const rect = chartEl.getBoundingClientRect();
     const x = e.clientX - rect.left;
-    const area = INST_CHART.chartArea;
-    let axisId = null;
-    if (x < area.left) axisId = 'y';
-    else if (x > area.right && STATE.showTaiex) axisId = 'y1';
-    if (!axisId) return;
-    const scale = INST_CHART.scales[axisId];
-    if (!scale) return;
-    yDrag = { axisId, startY: e.clientY, origMin: scale.min, origMax: scale.max };
-    e.stopPropagation();
-  }, true);
-
-  window.addEventListener('mousemove', (e) => {
-    if (!yDrag || !INST_CHART) return;
-    const dy = e.clientY - yDrag.startY;
-    const factor = Math.exp(dy * 0.008);
-    const { origMin, origMax, axisId } = yDrag;
-    if (axisId === 'y1' && STATE.logScale && origMin > 0) {
-      const mid = Math.sqrt(origMin * origMax);
-      const halfLog = (Math.log(origMax) - Math.log(origMin)) * 0.5 * factor;
-      INST_CHART.options.scales[axisId].min = mid / Math.exp(halfLog);
-      INST_CHART.options.scales[axisId].max = mid * Math.exp(halfLog);
-    } else {
-      const mid = (origMin + origMax) / 2;
-      const half = ((origMax - origMin) / 2) * factor;
-      INST_CHART.options.scales[axisId].min = mid - half;
-      INST_CHART.options.scales[axisId].max = mid + half;
+    const y = e.clientY - rect.top;
+    if (x < 70 || x > rect.width - 82 || y < 40 || y > rect.height - 80) return;
+    chartPan = {
+      x0: e.clientX,
+      y0: e.clientY,
+      active: !!(yBounds[0] || yBounds[1] || yBounds[2]),
+      ext0: getAxisExtent(0),
+      ext1: STATE.showTaiex ? getAxisExtent(1) : null,
+      ext2: STATE.showCum ? getAxisExtent(2) : null,
+      h: rect.height - 120,
+    };
+  });
+  window.addEventListener('pointermove', (e) => {
+    if (!chartPan) return;
+    const dx = e.clientX - chartPan.x0;
+    const dy = e.clientY - chartPan.y0;
+    if (!chartPan.active) {
+      if (Math.abs(dy) < 28 || Math.abs(dy) < Math.abs(dx) * 1.35) return;
+      chartPan.active = true;
+      chartPan.y0 = e.clientY;
+      chartPan.ext0 = getAxisExtent(0);
+      chartPan.ext1 = STATE.showTaiex ? getAxisExtent(1) : null;
+      chartPan.ext2 = STATE.showCum ? getAxisExtent(2) : null;
+      return;
     }
-    INST_CHART.update('none');
+    const moveY = e.clientY - chartPan.y0;
+    if (Math.abs(moveY) < 2) return;
+    yBounds[0] = panExtent(chartPan.ext0, moveY, chartPan.h, false);
+    if (chartPan.ext1) yBounds[1] = panExtent(chartPan.ext1, moveY, chartPan.h, STATE.logScale);
+    if (chartPan.ext2) yBounds[2] = panExtent(chartPan.ext2, moveY, chartPan.h, false);
+    applyYBounds();
   });
+  window.addEventListener('pointerup', () => { chartPan = null; });
+  window.addEventListener('pointercancel', () => { chartPan = null; });
 
-  window.addEventListener('mouseup', () => {
-    yDrag = null;
+  document.getElementById('btnAuto').addEventListener('click', () => {
+    yBounds = [null, null, null];
+    applyYBounds();
   });
-
-  chartCanvas.addEventListener('mousemove', (e) => {
-    if (!INST_CHART || !INST_CHART.chartArea || yDrag) return;
-    const rect = chartCanvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const area = INST_CHART.chartArea;
-    chartCanvas.style.cursor = (x < area.left || (x > area.right && STATE.showTaiex)) ? 'ns-resize' : 'grab';
-  });
-  document.getElementById('btn-log-scale').addEventListener('click', (e) => {
+  document.getElementById('btnLog').addEventListener('click', () => {
     STATE.logScale = !STATE.logScale;
-    e.currentTarget.classList.toggle('active', STATE.logScale);
-    renderInstChart(RAW_DATA);
+    yBounds[1] = null;
+    if (RAW_DATA) renderInstChart(RAW_DATA, true);
+    syncAxisUi();
   });
-  document.getElementById('btn-fullscreen').addEventListener('click', () => {
-    const card = document.querySelector('.chart-card');
-    if (!document.fullscreenElement) {
-      card.requestFullscreen?.();
-    } else {
-      document.exitFullscreen?.();
+
+  const card = document.querySelector('.chart-card');
+  const fsBtn = document.getElementById('btn-fullscreen');
+  let isFs = false;
+  async function applyFs(on) {
+    isFs = on;
+    card.classList.toggle('fullscreen', on);
+    fsBtn.textContent = on ? '✕ 退出全螢幕' : '⛶ 全螢幕';
+    if (on) {
+      try { await card.requestFullscreen?.(); } catch {}
+    } else if (document.fullscreenElement) {
+      try { await document.exitFullscreen?.(); } catch {}
     }
-  });
+    setTimeout(() => INST_CHART && INST_CHART.resize(), 80);
+  }
+  fsBtn.addEventListener('click', () => applyFs(!isFs));
   document.addEventListener('fullscreenchange', () => {
-    const btn = document.getElementById('btn-fullscreen');
-    if (btn) btn.textContent = document.fullscreenElement ? '✕ 退出全螢幕' : '⛶ 全螢幕';
-    if (INST_CHART) setTimeout(() => INST_CHART.resize(), 120);
+    if (!document.fullscreenElement && isFs) applyFs(false);
+    else if (document.fullscreenElement === card) applyFs(true);
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isFs && !document.fullscreenElement) applyFs(false);
   });
 }
 
