@@ -8,6 +8,8 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8/hammer.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body class="scheme-tw">
@@ -132,11 +134,19 @@
               <button class="seg-btn" data-range="1250">5Y</button>
               <button class="seg-btn" data-range="99999">全部</button>
             </div>
+            <div class="btn-group" id="zoom-btns">
+              <button class="seg-btn" id="btn-zoom-in" title="放大">＋</button>
+              <button class="seg-btn" id="btn-zoom-out" title="縮小">－</button>
+              <button class="seg-btn" id="btn-zoom-reset" title="重置縮放">↺</button>
+              <button class="seg-btn" id="btn-log-scale" title="對數座標 (長線必用)">Log</button>
+              <button class="seg-btn" id="btn-fullscreen" title="全螢幕檢視">⛶</button>
+            </div>
           </div>
         </div>
-        <div class="chart-wrap">
+        <div class="chart-wrap" id="inst-chart-wrap">
           <canvas id="inst-chart"></canvas>
         </div>
+        <div class="chart-hint-bar">💡 支援滑鼠滾輪縮放、按住左鍵左右拖曳瀏覽歷史、雙擊圖表重置縮放（看 22 年全歷史建議開啟 Log 對數座標）</div>
       </div>
 
       <!-- Detail Table -->
