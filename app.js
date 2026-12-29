@@ -9,6 +9,7 @@ const STATE = {
   showTaiex: true,
   showCum: false,
   logScale: false,     // logarithmic right axis for multi-decade view
+  zoomMode: 'xy',      // xy | x | y
   scheme: 'tw',        // tw | intl
 };
 
@@ -352,12 +353,12 @@ function renderInstChart(d) {
         zoom: {
           pan: {
             enabled: true,
-            mode: 'x',
+            mode: STATE.zoomMode,
           },
           zoom: {
             wheel: { enabled: true, speed: 0.12 },
             pinch: { enabled: true },
-            mode: 'x',
+            mode: STATE.zoomMode,
           },
           limits: {
             x: { min: 'original', max: 'original', minRange: 10 },
@@ -609,11 +610,25 @@ function bindEvents() {
     });
   });
 
+  document.getElementById('btn-axis-mode').addEventListener('click', (e) => {
+    const order = ['xy', 'x', 'y'];
+    const next = order[(order.indexOf(STATE.zoomMode) + 1) % order.length];
+    STATE.zoomMode = next;
+    e.currentTarget.textContent = next.toUpperCase();
+    renderInstChart(RAW_DATA);
+  });
+
   document.getElementById('btn-zoom-in').addEventListener('click', () => {
-    if (INST_CHART && INST_CHART.zoom) INST_CHART.zoom(1.35);
+    if (INST_CHART && INST_CHART.zoom) {
+      const z = STATE.zoomMode === 'xy' ? { x: 1.35, y: 1.35 } : STATE.zoomMode === 'x' ? { x: 1.35, y: 1 } : { x: 1, y: 1.35 };
+      INST_CHART.zoom(z);
+    }
   });
   document.getElementById('btn-zoom-out').addEventListener('click', () => {
-    if (INST_CHART && INST_CHART.zoom) INST_CHART.zoom(0.74);
+    if (INST_CHART && INST_CHART.zoom) {
+      const z = STATE.zoomMode === 'xy' ? { x: 0.74, y: 0.74 } : STATE.zoomMode === 'x' ? { x: 0.74, y: 1 } : { x: 1, y: 0.74 };
+      INST_CHART.zoom(z);
+    }
   });
   document.getElementById('btn-zoom-reset').addEventListener('click', () => {
     if (INST_CHART && INST_CHART.resetZoom) INST_CHART.resetZoom();
@@ -633,6 +648,11 @@ function bindEvents() {
     } else {
       document.exitFullscreen?.();
     }
+  });
+  document.addEventListener('fullscreenchange', () => {
+    const btn = document.getElementById('btn-fullscreen');
+    if (btn) btn.textContent = document.fullscreenElement ? '✕ 退出全螢幕' : '⛶ 全螢幕';
+    if (INST_CHART) setTimeout(() => INST_CHART.resize(), 120);
   });
 }
 
