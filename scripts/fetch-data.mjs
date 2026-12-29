@@ -602,16 +602,50 @@ async function main() {
     const lastClose = dCloses[dCloses.length - 1];
     const hi250 = Math.max(...dHighs.slice(-250));
     const ddPct = ((lastClose - hi250) / hi250) * 100;
+    const sma20 = calcSMA(dCloses, 20);
+    const sma60 = calcSMA(dCloses, 60);
+    const sma200 = calcSMA(dCloses, 200) ?? technicals.sma200;
+    const sma240 = calcSMA(dCloses, 240) ?? technicals.sma240;
+    const bias200 = sma200 ? ((lastClose - sma200) / sma200) * 100 : null;
+    const rsi2 = calcRSI(dCloses, 2);
+
+    // 近 30 日內自 250 日高點之最深回撤（判斷是否剛經歷 >= 20% 便宜區）
+    let dd30Min = ddPct;
+    const startIdx = Math.max(1, dCloses.length - 30);
+    for (let i = startIdx; i < dCloses.length; i++) {
+      const hWin = Math.max(...dHighs.slice(Math.max(0, i - 249), i + 1));
+      if (hWin > 0) {
+        const ddI = ((dCloses[i] - hWin) / hWin) * 100;
+        if (ddI < dd30Min) dd30Min = ddI;
+      }
+    }
+
+    // 標準 TradingView MACD (12, 26, 9)
+    const e12 = calcEMA(dCloses, 12);
+    const e26 = calcEMA(dCloses, 26);
+    const difArr = dCloses.map((_, i) => (e12[i] !== null && e26[i] !== null ? e12[i] - e26[i] : null));
+    const validDifs = difArr.filter((v) => v !== null);
+    const deaValid = calcEMA(validDifs, 9);
+    const macdDif = validDifs.length ? validDifs[validDifs.length - 1] : null;
+    const macdDea = deaValid.length ? deaValid[deaValid.length - 1] : null;
+    const macdHist = macdDif !== null && macdDea !== null ? macdDif - macdDea : null;
+
     technicals = {
       ...technicals,
       close: round(lastClose, 2),
       high_250d: round(hi250, 2),
       drawdown_pct: round(ddPct, 1),
+      dd30_min_pct: round(dd30Min, 1),
       rsi14: round(calcRSI(dCloses, 14), 1),
-      sma20: round(calcSMA(dCloses, 20), 0),
-      sma60: round(calcSMA(dCloses, 60), 0),
-      sma200: round(calcSMA(dCloses, 200), 0) ?? technicals.sma200,
-      sma240: round(calcSMA(dCloses, 240), 0) ?? technicals.sma240,
+      rsi2: round(rsi2, 1),
+      sma20: round(sma20, 0),
+      sma60: round(sma60, 0),
+      sma200: round(sma200, 0),
+      sma240: round(sma240, 0),
+      bias200_pct: round(bias200, 2),
+      macd_dif: round(macdDif, 1),
+      macd_dea: round(macdDea, 1),
+      macd_hist: round(macdHist, 1),
     };
   }
 
@@ -740,11 +774,91 @@ async function main() {
   if ((technicals.close ?? 40000) <= (weekly_emas.ema200 ?? 28606) * 1.05) majorBottomProb += 18;
   majorBottomProb = Math.max(10, Math.min(92, majorBottomProb));
 
+  // VIX 近 10 日最高值（用於跨市場恐慌大底判定）
+  let vixPeak10 = macro.vix.value;
+  if (vixRes.status === 'fulfilled' && vixRes.value.rows.length > 0) {
+    const recentVix = vixRes.value.rows.slice(-10).map((r) => r.close).filter(Number.isFinite);
+    if (recentVix.length) vixPeak10 = round(Math.max(...recentVix), 2);
+  }
+  technicals.vix_peak10 = vixPeak10;
+
+  // 26 年真實回測驗證通過之 3 套進階左側抄底系統即時訊號
+  const curClose = technicals.close ?? 0;
+  const curSma60 = technicals.sma60 ?? 0;
+  const curSma200 = technicals.sma200 ?? 0;
+  const curBias200 = technicals.bias200_pct ?? (curSma200 ? round(((curClose - curSma200) / curSma200) * 100, 2) : 0);
+  const curDd30 = technicals.dd30_min_pct ?? technicals.drawdown_pct ?? 0;
+  const curRsi2 = technicals.rsi2 ?? 50;
+  const distTo60 = curClose > 0 && curSma60 > 0 ? round(((curSma60 - curClose) / curClose) * 100, 1) : 0;
+
+  const sys1Cond1 = curDd30 <= -20.0;
+  const sys1Cond2 = curSma60 > 0 && curClose > curSma60;
+  const sys2Cond1 = curBias200 <= -10.0;
+  const sys2Cond2 = vixPeak10 >= 30.0;
+  const sys3Cond1 = curSma200 > 0 && curClose > curSma200;
+  const sys3Cond2 = curRsi2 <= 5.0;
+
+  const verified_dip_systems = [
+    {
+      id: 'dd20_reclaim_60ma',
+      name: '回撤 ≥ 20% ＋ 站回 60MA 季線確認',
+      tag: '左側價格 × 右側確認',
+      pf: 3.84,
+      win_rate: 31.4,
+      trades: 35,
+      total_return_pct: 199.5,
+      mdd: 25.1,
+      triggered: sys1Cond1 && sys1Cond2,
+      conditions: [
+        { label: '近 30 日曾回撤 ≥ 20% 便宜區', current: `${curDd30}%`, passed: sys1Cond1 },
+        { label: '收盤站回 60MA 季線確認止跌', current: `${fmtIntStr(curSma60)} (距 ${distTo60 >= 0 ? '+' : ''}${distTo60}%)`, passed: sys1Cond2 },
+      ],
+      exit_rule: '收盤跌破 60MA 季線或 -10% 止損',
+    },
+    {
+      id: 'vix30_bias200',
+      name: '雙重恐慌大底（VIX ≥ 30 ＋ 年線乖離 ≤ -10%）',
+      tag: '跨市場恐慌共振',
+      pf: 2.13,
+      win_rate: 66.7,
+      trades: 18,
+      total_return_pct: 127.0,
+      mdd: 35.2,
+      triggered: sys2Cond1 && sys2Cond2,
+      conditions: [
+        { label: '200MA 年線負乖離 ≤ -10%', current: `${curBias200}%`, passed: sys2Cond1 },
+        { label: '美股 VIX 10 日內飆破 30', current: `最高 ${vixPeak10} (現 ${macro.vix.value})`, passed: sys2Cond2 },
+      ],
+      exit_rule: '收盤站回 200MA 年線獲利了結',
+    },
+    {
+      id: 'connors_rsi2',
+      name: 'Connors RSI(2) ≤ 5 牛市急殺抄底',
+      tag: '多頭格局短線撿便宜',
+      pf: 1.25,
+      win_rate: 62.0,
+      trades: 108,
+      total_return_pct: 20.2,
+      mdd: 26.6,
+      triggered: sys3Cond1 && sys3Cond2,
+      conditions: [
+        { label: '大盤位於 200MA 年線之上', current: `${curBias200 >= 0 ? '+' : ''}${curBias200}%`, passed: sys3Cond1 },
+        { label: '2 日極端超賣 RSI(2) ≤ 5', current: `${curRsi2}`, passed: sys3Cond2 },
+      ],
+      exit_rule: '收盤站回 5MA 短線落袋出場',
+    },
+  ];
+
+  function fmtIntStr(v) {
+    return v ? Math.round(v).toLocaleString('en-US') : '--';
+  }
+
   const payload = {
     updated_at: new Date().toISOString(),
     data_date: institutional_summary.date,
     technicals,
     weekly_emas,
+    verified_dip_systems,
     dca_plan: {
       tiers: [
         { name: '第 1 批（慢速 DCA 起手）', range_low: 31000, range_high: 32500, trigger: 32000, weight_pct: 20, desc: '4 月大平台 31,262 上緣、高點回撤 -36%' },
@@ -754,7 +868,9 @@ async function main() {
       backtest_benchmarks: [
         { name: '週線 EMA 200 觸碰', pf: 40.315, mdd: 3.40, win_rate: 77.78, trades: 9 },
         { name: '週線 EMA 100 觸碰', pf: 7.558, mdd: 6.87, win_rate: 76.19, trades: 21 },
+        { name: '回撤≥20%+站回60MA', pf: 3.84, mdd: 25.1, win_rate: 31.4, trades: 35 },
         { name: '日線 60MA乖離+下影線 (M3)', pf: 2.968, mdd: 11.63, win_rate: 66.67, trades: 9 },
+        { name: 'VIX≥30+年線負乖離-10%', pf: 2.13, mdd: 35.2, win_rate: 66.7, trades: 18 },
       ],
     },
     bottom_model: {

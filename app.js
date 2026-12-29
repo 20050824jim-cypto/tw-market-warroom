@@ -207,6 +207,63 @@ function renderSection1(d) {
       </div>`
     )
     .join('');
+
+  // Verified 26-Year Left-Side Dip Systems & Extra Indicators
+  const indEl = document.getElementById('adv-dip-indicators');
+  const sysEl = document.getElementById('verified-dip-systems');
+  if (indEl && sysEl) {
+    const t = d.technicals || {};
+    const vixNow = d.macro?.vix?.value ?? '--';
+    const vixPeak = t.vix_peak10 ?? vixNow;
+    const bias200 = t.bias200_pct ?? (t.sma200 ? Number((((cur - t.sma200) / t.sma200) * 100).toFixed(2)) : 0);
+    const dist60 = t.sma60 && cur ? Number((((t.sma60 - cur) / cur) * 100).toFixed(1)) : 0;
+    const rsi2 = t.rsi2 ?? '--';
+    const macdDif = t.macd_dif ?? '--';
+    const macdHist = t.macd_hist ?? '--';
+    const macdNote = typeof macdDif === 'number'
+      ? (macdDif < 0 ? (macdHist > 0 ? '零軸下紅柱反彈' : '零軸下空頭') : (macdHist > 0 ? '零軸上多頭' : '零軸上整理'))
+      : '--';
+
+    const pills = [
+      { k: '200MA 年線乖離', v: `${bias200 >= 0 ? '+' : ''}${bias200}%`, d: bias200 <= -10 ? '✅ 已進便宜區 (≤ -10%)' : '門檻 ≤ -10%', hit: bias200 <= -10 },
+      { k: 'VIX 恐慌共振 (10日高)', v: `${vixPeak}`, d: vixPeak >= 30 ? '✅ 全球恐慌達標 (≥ 30)' : `現 ${vixNow}｜未恐慌 (< 30)`, hit: vixPeak >= 30 },
+      { k: '60MA 季線右側確認', v: `${fmtInt(t.sma60)}`, d: cur > (t.sma60 || 999999) ? '✅ 已站上季線' : `尚差 +${dist60}%`, hit: cur > (t.sma60 || 999999) },
+      { k: 'Connors RSI(2)', v: `${rsi2}`, d: typeof rsi2 === 'number' && rsi2 <= 5 ? '✅ 極端超賣 (≤ 5)' : '牛市急殺門檻 ≤ 5', hit: typeof rsi2 === 'number' && rsi2 <= 5 && bias200 > 0 },
+      { k: 'MACD (12,26,9)', v: typeof macdHist === 'number' ? `${macdHist >= 0 ? '+' : ''}${macdHist}` : '--', d: `DIF ${macdDif}｜${macdNote}`, hit: false },
+    ];
+    indEl.innerHTML = pills
+      .map(
+        (p) => `
+        <div class="adv-pill ${p.hit ? 'hit' : ''}">
+          <div class="k">${p.k}</div>
+          <div class="v mono">${p.v}</div>
+          <div class="d mono">${p.d}</div>
+        </div>`
+      )
+      .join('');
+
+    const systems = d.verified_dip_systems || [];
+    sysEl.innerHTML = systems
+      .map(
+        (s) => `
+        <div class="dip-sys-box ${s.triggered ? 'triggered' : ''}">
+          <div class="dip-sys-head">
+            <div class="dip-sys-title">${s.name}</div>
+            <span class="dip-sys-status ${s.triggered ? 'active' : ''}">${s.triggered ? '🔥 觸發進場' : '⬜ 等待條件'}</span>
+          </div>
+          <div class="dip-sys-metrics mono">26Y PF ${s.pf} ｜ 勝率 ${s.win_rate}% ｜ 累計 +${s.total_return_pct}% ｜ ${s.trades} 筆</div>
+          <ul class="dip-sys-conds">
+            ${s.conditions
+              .map(
+                (c) => `<li><span>${c.passed ? '✅' : '❌'} ${c.label}</span><span class="mono" style="color:var(--text-dim)">${c.current}</span></li>`
+              )
+              .join('')}
+          </ul>
+          <div class="dip-sys-exit">出場紀律：${s.exit_rule}</div>
+        </div>`
+      )
+      .join('');
+  }
 }
 
 function renderKpiCards(d) {
