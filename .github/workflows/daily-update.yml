@@ -2,8 +2,10 @@ name: Daily Taiwan Market Data Sync
 
 on:
   schedule:
-    # 台灣時間週一至週五 15:30 (UTC 07:30) 盤後三大法人與期權更新
-    - cron: '30 7 * * 1-5'
+    # 台灣時間週一至週五 15:05 (UTC 07:05) 搶先同步盤後三大法人與期權（抵銷 GitHub Actions 排隊延遲）
+    - cron: '5 7 * * 1-5'
+    # 台灣時間週一至週五 16:00 (UTC 08:00) 二次補抓確保期交所與證交所完整入庫
+    - cron: '0 8 * * 1-5'
     # 台灣時間週一至週五 20:30 (UTC 12:30) 補抓盤後融資與歐美總經
     - cron: '30 12 * * 1-5'
   workflow_dispatch:
