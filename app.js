@@ -630,11 +630,80 @@ function bindEvents() {
       INST_CHART.zoom(z);
     }
   });
+  document.getElementById('btn-y-in').addEventListener('click', () => {
+    if (INST_CHART && INST_CHART.zoom) INST_CHART.zoom({ x: 1, y: 1.35 });
+  });
+  document.getElementById('btn-y-out').addEventListener('click', () => {
+    if (INST_CHART && INST_CHART.zoom) INST_CHART.zoom({ x: 1, y: 0.74 });
+  });
   document.getElementById('btn-zoom-reset').addEventListener('click', () => {
-    if (INST_CHART && INST_CHART.resetZoom) INST_CHART.resetZoom();
+    if (INST_CHART) {
+      delete INST_CHART.options.scales.y.min;
+      delete INST_CHART.options.scales.y.max;
+      delete INST_CHART.options.scales.y1.min;
+      delete INST_CHART.options.scales.y1.max;
+      if (INST_CHART.resetZoom) INST_CHART.resetZoom();
+      INST_CHART.update();
+    }
   });
   document.getElementById('inst-chart').addEventListener('dblclick', () => {
-    if (INST_CHART && INST_CHART.resetZoom) INST_CHART.resetZoom();
+    if (INST_CHART) {
+      delete INST_CHART.options.scales.y.min;
+      delete INST_CHART.options.scales.y.max;
+      delete INST_CHART.options.scales.y1.min;
+      delete INST_CHART.options.scales.y1.max;
+      if (INST_CHART.resetZoom) INST_CHART.resetZoom();
+      INST_CHART.update();
+    }
+  });
+
+  // TradingView-style direct vertical-axis drag & wheel scaling on left (y) / right (y1) axis gutters
+  const chartCanvas = document.getElementById('inst-chart');
+  let yDrag = null;
+  chartCanvas.addEventListener('mousedown', (e) => {
+    if (!INST_CHART || !INST_CHART.chartArea) return;
+    const rect = chartCanvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const area = INST_CHART.chartArea;
+    let axisId = null;
+    if (x < area.left) axisId = 'y';
+    else if (x > area.right && STATE.showTaiex) axisId = 'y1';
+    if (!axisId) return;
+    const scale = INST_CHART.scales[axisId];
+    if (!scale) return;
+    yDrag = { axisId, startY: e.clientY, origMin: scale.min, origMax: scale.max };
+    e.stopPropagation();
+  }, true);
+
+  window.addEventListener('mousemove', (e) => {
+    if (!yDrag || !INST_CHART) return;
+    const dy = e.clientY - yDrag.startY;
+    const factor = Math.exp(dy * 0.008);
+    const { origMin, origMax, axisId } = yDrag;
+    if (axisId === 'y1' && STATE.logScale && origMin > 0) {
+      const mid = Math.sqrt(origMin * origMax);
+      const halfLog = (Math.log(origMax) - Math.log(origMin)) * 0.5 * factor;
+      INST_CHART.options.scales[axisId].min = mid / Math.exp(halfLog);
+      INST_CHART.options.scales[axisId].max = mid * Math.exp(halfLog);
+    } else {
+      const mid = (origMin + origMax) / 2;
+      const half = ((origMax - origMin) / 2) * factor;
+      INST_CHART.options.scales[axisId].min = mid - half;
+      INST_CHART.options.scales[axisId].max = mid + half;
+    }
+    INST_CHART.update('none');
+  });
+
+  window.addEventListener('mouseup', () => {
+    yDrag = null;
+  });
+
+  chartCanvas.addEventListener('mousemove', (e) => {
+    if (!INST_CHART || !INST_CHART.chartArea || yDrag) return;
+    const rect = chartCanvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const area = INST_CHART.chartArea;
+    chartCanvas.style.cursor = (x < area.left || (x > area.right && STATE.showTaiex)) ? 'ns-resize' : 'grab';
   });
   document.getElementById('btn-log-scale').addEventListener('click', (e) => {
     STATE.logScale = !STATE.logScale;
