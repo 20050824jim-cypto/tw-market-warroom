@@ -640,6 +640,14 @@ async function main() {
     const bias200 = sma200 ? ((lastClose - sma200) / sma200) * 100 : null;
     const rsi2 = calcRSI(dCloses, 2);
 
+    // 近 15 日最低 RSI(14)（記憶視窗：避免「當日超賣」與「現貨翻買反彈」時序衝突）
+    let rsi14Min15 = calcRSI(dCloses, 14);
+    const rsiStart = Math.max(20, dCloses.length - 15);
+    for (let i = rsiStart; i <= dCloses.length; i++) {
+      const rv = calcRSI(dCloses.slice(0, i), 14);
+      if (rv !== null && (rsi14Min15 === null || rv < rsi14Min15)) rsi14Min15 = rv;
+    }
+
     // 近 30 日內自 250 日高點之最深回撤（判斷是否剛經歷 >= 20% 便宜區）
     let dd30Min = ddPct;
     const startIdx = Math.max(1, dCloses.length - 30);
@@ -668,6 +676,7 @@ async function main() {
       drawdown_pct: round(ddPct, 1),
       dd30_min_pct: round(dd30Min, 1),
       rsi14: round(calcRSI(dCloses, 14), 1),
+      rsi14_min15: round(rsi14Min15, 1),
       rsi2: round(rsi2, 1),
       sma20: round(sma20, 0),
       sma60: round(sma60, 0),
@@ -822,45 +831,61 @@ async function main() {
     },
   };
 
-  // Dynamic Bottom Probability Model (0-100) + 3-Layer SOP Awakening
-  const retailOk = futures_chips.mtx_retail_ratio <= 0;
-  const foreignOiOk = futures_chips.tx_foreign_net >= -70000;
+  // Dynamic Bottom Probability Model (0-100) + 3-Layer SOP Awakening (Zero Phase-Conflict Design)
+  // 所有條件皆採「先洗盤（記憶視窗）＋後點火（期現貨／散戶同向共振）」，消除當日超賣與現貨翻買互斥問題
+  const rsi14Now = technicals.rsi14 ?? 50;
+  const rsi14Min15 = technicals.rsi14_min15 ?? rsi14Now;
+  const rsiWashOk = rsi14Min15 <= 35; // 近 15 個交易日內曾出現 RSI(14) <= 35 洗盤超賣
+
+  const retailOk = futures_chips.mtx_retail_ratio <= 0; // 散戶轉空/退場（與起漲同向呼應）
+  const retailOverheated = futures_chips.mtx_retail_ratio >= 15;
+
+  // 外資大台相對回補（淘汰隨指數漂移的固定 -7萬口門檻，改用 20 日均線 / 5 日回補）
+  const txLen = foreign_tx_daily.length;
+  const txNow = txLen > 0 ? foreign_tx_daily[txLen - 1].net_oi : futures_chips.tx_foreign_net;
+  const tx5dChange = txLen >= 6 ? txNow - foreign_tx_daily[txLen - 6].net_oi : 0;
+  const tx20Slice = foreign_tx_daily.slice(-20);
+  const tx20Avg = tx20Slice.length > 0
+    ? Math.round(tx20Slice.reduce((a, r) => a + r.net_oi, 0) / tx20Slice.length)
+    : txNow;
+  const futUnwindOk = tx5dChange >= 3000 || txNow > tx20Avg;
+
+  // 外資現貨點火（真金白銀翻買）
+  const spotD5 = institutional_summary.foreign.d5 ?? 0;
+  const spotStreak = institutional_summary.foreign.streak || { dir: 'flat', days: 0 };
+  const spotBuyOk = spotD5 > 0 && spotStreak.dir === 'buy' && spotStreak.days >= 2;
+  const spotPartial = spotD5 > 0 || (spotStreak.dir === 'buy' && spotStreak.days >= 1);
+
+  // 選擇權莊家撐盤（P/C >= 100%）與總經/融資輔助
   const pcOk = futures_chips.pc_ratio >= 100;
   const rateOk = macro.us10y.value <= 4.8;
   const marginOk = futures_chips.margin_maintenance_pct <= 140;
-  const rsiOk = (technicals.rsi14 ?? 50) <= 35;
 
-  // SOP Layer 1: 位階 + 五大因子
-  const factorsPassed = [retailOk, foreignOiOk, pcOk, rateOk, rsiOk].filter(Boolean).length;
-  const priceCheap = (technicals.drawdown_pct ?? 0) <= -20 || (technicals.close ?? 999999) <= (weekly_emas.ema100 ?? 34800) * 1.03;
+  // 5 大無衝突硬指標（全為同向呼應，不會互相打架）
+  const factorsPassed = [rsiWashOk, retailOk, futUnwindOk, spotBuyOk, pcOk].filter(Boolean).length;
+
+  // SOP Layer 1: 位階 + 五大無衝突因子
+  const dd30MinVal = technicals.dd30_min_pct ?? technicals.drawdown_pct ?? 0;
+  const priceCheap = dd30MinVal <= -20 || (technicals.close ?? 999999) <= (weekly_emas.ema100 ?? 34800) * 1.03;
   const sop1Status = priceCheap && factorsPassed >= 3 ? 'pass' : (priceCheap || factorsPassed >= 2 ? 'partial' : 'fail');
 
-  // SOP Layer 2: 現貨三大法人（外資現貨是否翻多）
-  const spotD5 = institutional_summary.foreign.d5 ?? 0;
-  const spotStreak = institutional_summary.foreign.streak || { dir: 'flat', days: 0 };
-  const spotBuyTurn = spotD5 > 0 && spotStreak.dir === 'buy' && spotStreak.days >= 2;
-  const spotPartial = spotD5 > 0 || (spotStreak.dir === 'buy' && spotStreak.days >= 1);
-  const sop2Status = spotBuyTurn ? 'pass' : (spotPartial ? 'partial' : 'fail');
+  // SOP Layer 2: 現貨三大法人（外資現貨點火）
+  const sop2Status = spotBuyOk ? 'pass' : (spotPartial ? 'partial' : 'fail');
 
-  // SOP Layer 3: 期貨空單回補 + 散戶洗盤
-  const txLen = foreign_tx_daily.length;
-  const tx5dChange = txLen >= 6
-    ? foreign_tx_daily[txLen - 1].net_oi - foreign_tx_daily[txLen - 6].net_oi
-    : 0;
-  const futUnwind = tx5dChange >= 3000 || foreignOiOk;
-  const sop3Status = futUnwind && retailOk ? 'pass' : (futUnwind || retailOk ? 'partial' : 'fail');
+  // SOP Layer 3: 期貨空單相對回補 + 散戶洗盤
+  const sop3Status = futUnwindOk && retailOk ? 'pass' : (futUnwindOk || retailOk ? 'partial' : 'fail');
 
   const sopLayers = [
     {
       step: 1,
       title: '位階 × 五大因子',
       status: sop1Status,
-      detail: `回撤 ${technicals.drawdown_pct ?? '--'}% ｜ 因子 ${factorsPassed}/5`,
+      detail: `近30日回撤 ${dd30MinVal}% ｜ 因子 ${factorsPassed}/5`,
       target_page: 'bottom',
     },
     {
       step: 2,
-      title: '現貨外資買盤',
+      title: '現貨外資點火',
       status: sop2Status,
       detail: `連${spotStreak.dir === 'buy' ? '買' : '賣'} ${spotStreak.days} 日 ｜ 5日 ${spotD5 >= 0 ? '+' : ''}${spotD5} 億`,
       target_page: 'institutional',
@@ -884,38 +909,39 @@ async function main() {
       : `🧊 休眠警戒（${sopPassedCount}/3 層達標・嚴守現金紀律）`;
 
   const missingHints = [];
-  if (sop1Status !== 'pass') missingHints.push(`五大因子僅 ${factorsPassed}/5`);
-  if (sop2Status !== 'pass') missingHints.push('現貨尚未連續翻買');
+  if (!rsiWashOk) missingHints.push(`近15日最低 RSI(14) 為 ${rsi14Min15}（未深洗至 ≤35）`);
+  if (!spotBuyOk) missingHints.push('外資現貨尚未連續翻買');
   if (!retailOk) missingHints.push(`小台散戶仍偏多 (${futures_chips.mtx_retail_ratio >= 0 ? '+' : ''}${futures_chips.mtx_retail_ratio}%)`);
-  else if (!futUnwind) missingHints.push('外資大台空單尚未明顯回補');
+  if (!futUnwindOk) missingHints.push('外資大台空單尚未相對回補');
+  if (!pcOk) missingHints.push(`選擇權 P/C 偏空 (${futures_chips.pc_ratio}%)`);
   const sopSummaryText = missingHints.length === 0
-    ? '位階、現貨買盤、期貨回補與散戶洗盤三層共振到位，符合左側分批進場條件。'
+    ? '超賣洗盤、現貨點火、大台回補、散戶退場與 P/C 撐盤五線共振到位，符合分批進場條件。'
     : `尚缺確認條件：${missingHints.join('、')}。`;
 
-  let shortBottomProb = 40;
-  if (rsiOk) shortBottomProb += 12;
-  if (retailOk) shortBottomProb += 15;
-  else if (futures_chips.mtx_retail_ratio >= 15) shortBottomProb -= 5;
-  if (foreignOiOk) shortBottomProb += 10;
-  if (pcOk) shortBottomProb += 8;
-  if (macro.vix.value < 20) shortBottomProb += 5;
-  if (rateOk) shortBottomProb += 10;
-  // SOP 期現貨交叉喚醒修正
-  if (spotBuyTurn) shortBottomProb += 10;
-  if (tx5dChange >= 3000) shortBottomProb += 8;
+  // 短線波段底機率 (2-4週)：100% 同向無衝突加權 (基準 15% -> 最高 95%)
+  let shortBottomProb = 15;
+  if (rsiWashOk) shortBottomProb += 15;                        // 前提：近15日曾洗出超賣
+  if (spotBuyOk) shortBottomProb += 20;                        // 點火：外資現貨翻買
+  else if (spotD5 < 0 && spotStreak.dir === 'sell') shortBottomProb -= 5;
+  if (futUnwindOk) shortBottomProb += 15;                      // 避險鬆綁：大台相對回補
   else if (tx5dChange <= -5000 && spotD5 < 0) shortBottomProb -= 10;
-  shortBottomProb = Math.max(10, Math.min(92, shortBottomProb));
+  if (retailOk) shortBottomProb += 20;                         // 籌碼乾淨：散戶翻空退場
+  else if (retailOverheated) shortBottomProb -= 10;            // 散戶過度摸底扣分
+  if (pcOk) shortBottomProb += 15;                             // 莊家撐盤：P/C >= 100%
+  shortBottomProb = Math.max(10, Math.min(95, shortBottomProb));
 
-  let majorBottomProb = 22;
-  if (retailOk) majorBottomProb += 18;
-  if (foreignOiOk) majorBottomProb += 15;
-  if (rateOk) majorBottomProb += 15;
-  if (marginOk) majorBottomProb += 12;
-  if ((technicals.close ?? 40000) <= (weekly_emas.ema200 ?? 28606) * 1.05) majorBottomProb += 18;
-  if (spotBuyTurn) majorBottomProb += 6;
-  if (tx5dChange >= 3000) majorBottomProb += 6;
+  // 中線趨勢大底機率 (3-6月)：位階深度 + 籌碼共振 + 總經/斷頭 (基準 10% -> 最高 95%)
+  let majorBottomProb = 10;
+  if (priceCheap) majorBottomProb += 20;                       // 近30日回撤 >=20% 或近週線EMA100
+  if ((technicals.close ?? 40000) <= (weekly_emas.ema200 ?? 28606) * 1.05) majorBottomProb += 10;
+  if (retailOk) majorBottomProb += 20;                         // 散戶洗淨
+  else if (retailOverheated) majorBottomProb -= 5;
+  if (spotBuyOk && futUnwindOk) majorBottomProb += 15;         // 期現貨同步轉多共振
+  else if (spotBuyOk || futUnwindOk) majorBottomProb += 8;
   else if (tx5dChange <= -5000 && spotD5 < 0) majorBottomProb -= 8;
-  majorBottomProb = Math.max(10, Math.min(94, majorBottomProb));
+  if (pcOk) majorBottomProb += 10;                             // P/C 撐盤
+  if (rateOk || marginOk) majorBottomProb += 15;               // 美債壓力緩解或融資斷頭潮
+  majorBottomProb = Math.max(10, Math.min(95, majorBottomProb));
 
   // VIX 近 10 日最高值（用於跨市場恐慌大底判定）
   let vixPeak10 = macro.vix.value;
@@ -1027,11 +1053,11 @@ async function main() {
         layers: sopLayers,
       },
       checklist: [
-        { label: '小台散戶多空比轉負 (< 0%)', current: `${futures_chips.mtx_retail_ratio >= 0 ? '+' : ''}${futures_chips.mtx_retail_ratio}%`, passed: retailOk },
-        { label: '外資台指期淨空單縮回 7 萬口內', current: `${futures_chips.tx_foreign_net.toLocaleString()} 口`, passed: foreignOiOk },
-        { label: '選擇權未平倉 P/C Ratio ≥ 100%', current: `${futures_chips.pc_ratio}%`, passed: pcOk },
-        { label: '10Y 美債殖利率回落至 4.8% 以下', current: `${macro.us10y.value}%`, passed: rateOk },
-        { label: '日線 RSI(14) 進入超賣 (≤ 35)', current: `${technicals.rsi14}`, passed: rsiOk },
+        { label: '近 15 日曾深洗超賣 (最低 RSI14 ≤ 35)', current: `最低 ${rsi14Min15} (現 ${rsi14Now})`, passed: rsiWashOk },
+        { label: '外資現貨翻多連買 (5日>0 且連買≥2日)', current: `連${spotStreak.dir === 'buy' ? '買' : '賣'}${spotStreak.days}日｜${spotD5 >= 0 ? '+' : ''}${spotD5}億`, passed: spotBuyOk },
+        { label: '外資大台空單轉回補 (高於20日均或5日補≥3千口)', current: `5日 ${tx5dChange >= 0 ? '+' : ''}${tx5dChange.toLocaleString('en-US')} 口`, passed: futUnwindOk },
+        { label: '小台散戶多空比轉負 (籌碼洗淨 ≤ 0%)', current: `${futures_chips.mtx_retail_ratio >= 0 ? '+' : ''}${futures_chips.mtx_retail_ratio}%`, passed: retailOk },
+        { label: '選擇權未平倉 P/C Ratio ≥ 100% (莊家撐盤)', current: `${futures_chips.pc_ratio}%`, passed: pcOk },
       ],
     },
     institutional_summary,
