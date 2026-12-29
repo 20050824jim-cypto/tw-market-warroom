@@ -7,10 +7,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet" />
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8/hammer.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
-  <link rel="stylesheet" href="styles.css?v=4" />
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+  <link rel="stylesheet" href="styles.css?v=5" />
 </head>
 <body class="scheme-tw">
   <div class="bg-glow"></div>
@@ -134,22 +132,19 @@
               <button class="seg-btn" data-range="1250">5Y</button>
               <button class="seg-btn" data-range="99999">全部</button>
             </div>
-            <div class="btn-group" id="zoom-btns">
-              <button class="seg-btn active" id="btn-axis-mode" title="切換滾輪縮放軸向：XY 雙軸 / 僅 X 橫軸 / 僅 Y 縱軸">XY</button>
-              <button class="seg-btn" id="btn-zoom-in" title="放大">＋</button>
-              <button class="seg-btn" id="btn-zoom-out" title="縮小">－</button>
-              <button class="seg-btn" id="btn-y-in" title="縱軸放大 (拉高波形)">Y＋</button>
-              <button class="seg-btn" id="btn-y-out" title="縱軸縮小 (壓縮波形)">Y－</button>
-              <button class="seg-btn" id="btn-zoom-reset" title="重置縮放">↺</button>
-              <button class="seg-btn" id="btn-log-scale" title="對數座標 (長線必用)">Log</button>
-              <button class="seg-btn" id="btn-fullscreen" title="全螢幕檢視">⛶ 全螢幕</button>
-            </div>
+            <button class="seg-btn" id="btn-fullscreen" title="全螢幕檢視 (Esc 退出)">⛶ 全螢幕</button>
           </div>
         </div>
-        <div class="chart-wrap" id="inst-chart-wrap">
-          <canvas id="inst-chart"></canvas>
+        <div class="chart-stage">
+          <div id="inst-chart"></div>
+          <div id="yAxisLeft" class="y-drag left" title="上下拖曳獨立調整左側億元軸｜點兩下重設"></div>
+          <div id="yAxisRight" class="y-drag right" title="上下拖曳縮放縱軸（柱狀圖同步）｜按住 Shift 拖曳平移｜點兩下重設"></div>
+          <div id="xAxisDrag" class="x-drag" title="左右拖曳拉伸／壓縮時間軸（仿 TradingView）｜點兩下重設"></div>
+          <div class="axis-tools">
+            <button id="btnLog" class="axis-btn" title="切換對數價格座標 (Log)">Log</button>
+            <button id="btnAuto" class="axis-btn active" title="恢復自動縮放縱軸 (Auto)">Auto</button>
+          </div>
         </div>
-        <div class="chart-hint-bar">💡 滑鼠滾輪可縮放 XY 雙軸｜在左右縱軸數字區上下拖曳或滾輪可單獨縮放縱軸（同 TradingView）｜點「Y＋/Y－」或「⛶ 全螢幕」亦可縮放｜雙擊重置</div>
       </div>
 
       <!-- Detail Table -->
@@ -289,6 +284,6 @@
     <p class="footer-warn">免責聲明：本網站所有數據、指標與歷史回測僅供個人量化研究與紀律檢核，不構成任何投資建議。</p>
   </footer>
 
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>
