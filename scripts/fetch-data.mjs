@@ -822,13 +822,75 @@ async function main() {
     },
   };
 
-  // Dynamic Bottom Probability Model (0-100)
+  // Dynamic Bottom Probability Model (0-100) + 3-Layer SOP Awakening
   const retailOk = futures_chips.mtx_retail_ratio <= 0;
   const foreignOiOk = futures_chips.tx_foreign_net >= -70000;
   const pcOk = futures_chips.pc_ratio >= 100;
   const rateOk = macro.us10y.value <= 4.8;
   const marginOk = futures_chips.margin_maintenance_pct <= 140;
   const rsiOk = (technicals.rsi14 ?? 50) <= 35;
+
+  // SOP Layer 1: 位階 + 五大因子
+  const factorsPassed = [retailOk, foreignOiOk, pcOk, rateOk, rsiOk].filter(Boolean).length;
+  const priceCheap = (technicals.drawdown_pct ?? 0) <= -20 || (technicals.close ?? 999999) <= (weekly_emas.ema100 ?? 34800) * 1.03;
+  const sop1Status = priceCheap && factorsPassed >= 3 ? 'pass' : (priceCheap || factorsPassed >= 2 ? 'partial' : 'fail');
+
+  // SOP Layer 2: 現貨三大法人（外資現貨是否翻多）
+  const spotD5 = institutional_summary.foreign.d5 ?? 0;
+  const spotStreak = institutional_summary.foreign.streak || { dir: 'flat', days: 0 };
+  const spotBuyTurn = spotD5 > 0 && spotStreak.dir === 'buy' && spotStreak.days >= 2;
+  const spotPartial = spotD5 > 0 || (spotStreak.dir === 'buy' && spotStreak.days >= 1);
+  const sop2Status = spotBuyTurn ? 'pass' : (spotPartial ? 'partial' : 'fail');
+
+  // SOP Layer 3: 期貨空單回補 + 散戶洗盤
+  const txLen = foreign_tx_daily.length;
+  const tx5dChange = txLen >= 6
+    ? foreign_tx_daily[txLen - 1].net_oi - foreign_tx_daily[txLen - 6].net_oi
+    : 0;
+  const futUnwind = tx5dChange >= 3000 || foreignOiOk;
+  const sop3Status = futUnwind && retailOk ? 'pass' : (futUnwind || retailOk ? 'partial' : 'fail');
+
+  const sopLayers = [
+    {
+      step: 1,
+      title: '位階 × 五大因子',
+      status: sop1Status,
+      detail: `回撤 ${technicals.drawdown_pct ?? '--'}% ｜ 因子 ${factorsPassed}/5`,
+      target_page: 'bottom',
+    },
+    {
+      step: 2,
+      title: '現貨外資買盤',
+      status: sop2Status,
+      detail: `連${spotStreak.dir === 'buy' ? '買' : '賣'} ${spotStreak.days} 日 ｜ 5日 ${spotD5 >= 0 ? '+' : ''}${spotD5} 億`,
+      target_page: 'institutional',
+    },
+    {
+      step: 3,
+      title: '大台回補 × 散戶洗盤',
+      status: sop3Status,
+      detail: `大台5日 ${tx5dChange >= 0 ? '+' : ''}${tx5dChange.toLocaleString('en-US')} 口 ｜ 小台 ${futures_chips.mtx_retail_ratio >= 0 ? '+' : ''}${futures_chips.mtx_retail_ratio}%`,
+      target_page: 'futures',
+    },
+  ];
+
+  const sopPassedCount = sopLayers.filter((l) => l.status === 'pass').length;
+  const sopWeighted = sopLayers.reduce((acc, l) => acc + (l.status === 'pass' ? 1 : l.status === 'partial' ? 0.5 : 0), 0);
+  const sopLevel = sopWeighted >= 2.5 ? 'awake' : (sopWeighted >= 1.5 ? 'warming' : 'sleep');
+  const sopStatusText = sopLevel === 'awake'
+    ? `🔥 底部喚醒（${sopPassedCount}/3 層達標・可分批佈局）`
+    : sopLevel === 'warming'
+      ? `🟡 喚醒預備（${sopPassedCount}/3 層達標・籌碼轉向觀察中）`
+      : `🧊 休眠警戒（${sopPassedCount}/3 層達標・嚴守現金紀律）`;
+
+  const missingHints = [];
+  if (sop1Status !== 'pass') missingHints.push(`五大因子僅 ${factorsPassed}/5`);
+  if (sop2Status !== 'pass') missingHints.push('現貨尚未連續翻買');
+  if (!retailOk) missingHints.push(`小台散戶仍偏多 (${futures_chips.mtx_retail_ratio >= 0 ? '+' : ''}${futures_chips.mtx_retail_ratio}%)`);
+  else if (!futUnwind) missingHints.push('外資大台空單尚未明顯回補');
+  const sopSummaryText = missingHints.length === 0
+    ? '位階、現貨買盤、期貨回補與散戶洗盤三層共振到位，符合左側分批進場條件。'
+    : `尚缺確認條件：${missingHints.join('、')}。`;
 
   let shortBottomProb = 40;
   if (rsiOk) shortBottomProb += 12;
@@ -838,7 +900,11 @@ async function main() {
   if (pcOk) shortBottomProb += 8;
   if (macro.vix.value < 20) shortBottomProb += 5;
   if (rateOk) shortBottomProb += 10;
-  shortBottomProb = Math.max(10, Math.min(90, shortBottomProb));
+  // SOP 期現貨交叉喚醒修正
+  if (spotBuyTurn) shortBottomProb += 10;
+  if (tx5dChange >= 3000) shortBottomProb += 8;
+  else if (tx5dChange <= -5000 && spotD5 < 0) shortBottomProb -= 10;
+  shortBottomProb = Math.max(10, Math.min(92, shortBottomProb));
 
   let majorBottomProb = 22;
   if (retailOk) majorBottomProb += 18;
@@ -846,7 +912,10 @@ async function main() {
   if (rateOk) majorBottomProb += 15;
   if (marginOk) majorBottomProb += 12;
   if ((technicals.close ?? 40000) <= (weekly_emas.ema200 ?? 28606) * 1.05) majorBottomProb += 18;
-  majorBottomProb = Math.max(10, Math.min(92, majorBottomProb));
+  if (spotBuyTurn) majorBottomProb += 6;
+  if (tx5dChange >= 3000) majorBottomProb += 6;
+  else if (tx5dChange <= -5000 && spotD5 < 0) majorBottomProb -= 8;
+  majorBottomProb = Math.max(10, Math.min(94, majorBottomProb));
 
   // VIX 近 10 日最高值（用於跨市場恐慌大底判定）
   let vixPeak10 = macro.vix.value;
@@ -950,6 +1019,13 @@ async function main() {
     bottom_model: {
       short_bottom_prob: shortBottomProb,
       major_bottom_prob: majorBottomProb,
+      sop_awakening: {
+        level: sopLevel,
+        passed_layers: sopPassedCount,
+        status_text: sopStatusText,
+        summary_text: sopSummaryText,
+        layers: sopLayers,
+      },
       checklist: [
         { label: '小台散戶多空比轉負 (< 0%)', current: `${futures_chips.mtx_retail_ratio >= 0 ? '+' : ''}${futures_chips.mtx_retail_ratio}%`, passed: retailOk },
         { label: '外資台指期淨空單縮回 7 萬口內', current: `${futures_chips.tx_foreign_net.toLocaleString()} 口`, passed: foreignOiOk },

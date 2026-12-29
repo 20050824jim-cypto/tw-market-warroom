@@ -146,6 +146,38 @@ function renderSection1(d) {
     badge.textContent = `尚未見底・嚴守現金紀律 (0/5 達標)`;
   }
 
+  // 3-Layer SOP Awakening Box
+  const sop = bm.sop_awakening;
+  const sopBox = document.getElementById('sop-awake-box');
+  if (sop && sopBox) {
+    sopBox.className = `sop-awake-box ${sop.level || 'sleep'}`;
+    const sopBadge = document.getElementById('sop-awake-badge');
+    sopBadge.textContent = sop.status_text;
+    sopBadge.className = `sop-awake-badge ${sop.level || 'sleep'}`;
+    document.getElementById('sop-awake-summary').textContent = sop.summary_text;
+
+    const grid = document.getElementById('sop-layers-grid');
+    grid.innerHTML = (sop.layers || [])
+      .map((l) => {
+        const icon = l.status === 'pass' ? '🟢' : l.status === 'partial' ? '🟡' : '🔴';
+        return `
+          <div class="sop-layer-pill ${l.status}" data-jump="${l.target_page}" title="點擊跳轉至對應分頁檢視明細">
+            <div class="sop-layer-top">
+              <span>${l.step}. ${l.title}</span>
+              <span>${icon}</span>
+            </div>
+            <div class="sop-layer-detail mono">${l.detail}</div>
+          </div>`;
+      })
+      .join('');
+    grid.querySelectorAll('.sop-layer-pill').forEach((el) => {
+      el.addEventListener('click', () => {
+        const pg = el.dataset.jump;
+        if (pg && pg !== 'bottom') switchPage(pg, true);
+      });
+    });
+  }
+
   const list = document.getElementById('bottom-checklist');
   list.innerHTML = bm.checklist
     .map(

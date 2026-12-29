@@ -234,6 +234,78 @@ body {
 .chk-val { font-size: 12px; color: var(--text-dim); }
 .chk-pass { border-color: rgba(34, 197, 94, 0.4) !important; background: rgba(34, 197, 94, 0.07) !important; }
 
+/* 3-Layer SOP Awakening Box */
+.sop-awake-box {
+  margin: 12px 0 14px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border);
+}
+.sop-awake-box.awake {
+  border-color: rgba(34, 197, 94, 0.55);
+  background: rgba(34, 197, 94, 0.08);
+}
+.sop-awake-box.warming {
+  border-color: rgba(245, 196, 81, 0.45);
+  background: rgba(245, 196, 81, 0.06);
+}
+.sop-awake-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 9px;
+}
+.sop-awake-title { font-size: 12.5px; font-weight: 700; color: #fff; }
+.sop-awake-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-dim);
+}
+.sop-awake-badge.awake { background: rgba(34, 197, 94, 0.22); color: #4ade80; }
+.sop-awake-badge.warming { background: rgba(245, 196, 81, 0.2); color: var(--gold); }
+.sop-awake-badge.sleep { background: rgba(239, 68, 68, 0.16); color: #f87171; }
+.sop-layers-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.sop-layer-pill {
+  background: rgba(13, 17, 26, 0.65);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 9px;
+  cursor: pointer;
+  transition: border-color .15s, transform .15s;
+}
+.sop-layer-pill:hover { border-color: var(--gold); transform: translateY(-1px); }
+.sop-layer-pill.pass { border-color: rgba(34, 197, 94, 0.45); }
+.sop-layer-pill.partial { border-color: rgba(245, 196, 81, 0.42); }
+.sop-layer-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #e6ecf5;
+  margin-bottom: 4px;
+}
+.sop-layer-detail { font-size: 11px; color: var(--text-dim); line-height: 1.35; }
+.sop-awake-summary {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  line-height: 1.45;
+}
+@media (max-width: 640px) {
+  .sop-layers-grid { grid-template-columns: 1fr; }
+}
+
 /* Weekly EMA Pills & DCA Tiers */
 .ema-pills {
   display: grid;
