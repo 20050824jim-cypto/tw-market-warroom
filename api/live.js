@@ -23,6 +23,119 @@ async function fetchJSON(url, timeoutMs = REQ_TIMEOUT_MS) {
   }
 }
 
+async function fetchText(url, timeoutMs = REQ_TIMEOUT_MS) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': UA },
+      signal: ctrl.signal,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.text();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+const NEWS_TIMEOUT_MS = 4000;
+
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseCnyesItems(json, category) {
+  const rows = json?.items?.data;
+  if (!Array.isArray(rows)) return [];
+  const out = [];
+  for (const it of rows) {
+    const title = decodeHtmlEntities(it?.title);
+    const id = it?.newsId;
+    if (!title || !id) continue;
+    const sec = Number(it.publishAt);
+    const published_at =
+      Number.isFinite(sec) && sec > 0
+        ? new Date(sec * 1000).toISOString()
+        : new Date().toISOString();
+    out.push({
+      title,
+      source: '鉅亨網',
+      category,
+      published_at,
+      url: `https://news.cnyes.com/news/id/${id}`,
+    });
+  }
+  return out;
+}
+
+function parseUdnRss(xmlText) {
+  const items = [];
+  const itemMatches = String(xmlText || '').matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi);
+  for (const m of itemMatches) {
+    const block = m[1];
+    const titleMatch = block.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+    const linkMatch = block.match(/<link\b[^>]*>([\s\S]*?)<\/link>/i);
+    const pubMatch = block.match(/<pubDate\b[^>]*>([\s\S]*?)<\/pubDate>/i);
+    const title = decodeHtmlEntities(titleMatch?.[1]);
+    const url = decodeHtmlEntities(linkMatch?.[1]);
+    if (!title || !url) continue;
+    const d = pubMatch?.[1] ? new Date(decodeHtmlEntities(pubMatch[1])) : new Date();
+    const published_at = Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString();
+    const isUsMacro = /美股|聯準會|Fed|FOMC|道瓊|那指|標普|美債|通膨|美元|鮑爾|輝達/i.test(title);
+    items.push({
+      title,
+      source: '經濟日報',
+      category: isUsMacro ? '美股總經' : '台股',
+      published_at,
+      url,
+    });
+    if (items.length >= 10) break;
+  }
+  return items;
+}
+
+async function fetchFinancialNews() {
+  const [twRes, usRes] = await Promise.allSettled([
+    fetchJSON('https://news.cnyes.com/api/v3/news/category/tw_stock?limit=6', NEWS_TIMEOUT_MS),
+    fetchJSON('https://news.cnyes.com/api/v3/news/category/us_stock?limit=6', NEWS_TIMEOUT_MS),
+  ]);
+
+  const twItems = twRes.status === 'fulfilled' ? parseCnyesItems(twRes.value, '台股') : [];
+  const usItems = usRes.status === 'fulfilled' ? parseCnyesItems(usRes.value, '美股總經') : [];
+  const combined = [...twItems, ...usItems];
+
+  if (twItems.length === 0 || usItems.length === 0) {
+    try {
+      const rssXml = await fetchText(
+        'https://money.udn.com/rssfeed/news/1001/5591/5612?ch=money',
+        NEWS_TIMEOUT_MS
+      );
+      combined.push(...parseUdnRss(rssXml));
+    } catch {
+      // ignore fallback error
+    }
+  }
+
+  const seen = new Set();
+  const deduped = [];
+  for (const item of combined) {
+    if (!item.url || seen.has(item.url)) continue;
+    seen.add(item.url);
+    deduped.push(item);
+  }
+
+  deduped.sort((a, b) => b.published_at.localeCompare(a.published_at));
+  return deduped.length > 0 ? deduped.slice(0, 10) : null;
+}
+
 function num(v) {
   if (v === null || v === undefined || v === '') return null;
   const s = String(v).replace(/,/g, '').trim();
@@ -450,6 +563,7 @@ export default async function handler(req, res) {
     soxRes,
     tsmRes,
     goldRes,
+    newsRes,
     ...restResults
   ] = await Promise.allSettled([
     fetchYahooSeries('^TWII', '1mo', '1d', true),
@@ -482,6 +596,7 @@ export default async function handler(req, res) {
     fetchYahooSeries('^SOX', '5d', '1d'),
     fetchYahooSeries('TSM', '5d', '1d'),
     fetchYahooSeries('GC=F', '5d', '1d'),
+    fetchFinancialNews(),
     ...bfiPromises,
     ...zqPromises,
   ]);
@@ -641,6 +756,12 @@ export default async function handler(req, res) {
   // 5. Build rates_patch (live CME FedWatch from ZQ futures)
   const rates_patch = buildRatesPatch(zqResults);
 
+  // 5b. Build news_patch
+  const news_patch =
+    newsRes.status === 'fulfilled' && Array.isArray(newsRes.value) && newsRes.value.length > 0
+      ? newsRes.value
+      : null;
+
   // 6. Headers & JSON response
   const cacheControl = isFreshRequest(req)
     ? 'no-store'
@@ -656,5 +777,6 @@ export default async function handler(req, res) {
     technicals_patch,
     macro_patch,
     rates_patch,
+    news_patch,
   });
 }
