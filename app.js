@@ -2,14 +2,19 @@ let RAW_DATA = null;
 let INST_CHART = null;
 let FUT_CHART = null;
 let MACRO_CHART = null;
-let FEDWATCH_CHART = null;
-let RATES_PATH_CHART = null;
+let FED_CURRENT_CHART = null;
+let FED_COMPARE_CHART = null;
+let FED_HIST_CHART = null;
+let FED_PRIOR_CHART = null;
+let FED_DOT_CHART = null;
+let CBC_HIST_CHART = null;
+let CBC_PATH_CHART = null;
 let CBC_PROBS_CHART = null;
 let CHART_ROWS = [];
 let yBounds = [null, null, null];
 
 const STATE = {
-  page: 'bottom',      // bottom | institutional | futures | macro | rates
+  page: 'bottom',      // bottom | institutional | futures | macro | fed | cbc
   series: 'total',     // foreign | trust | dealer_total | total
   gran: 'day',         // day | week | month
   range: 132,          // number of daily bars before aggregation
@@ -22,13 +27,20 @@ const STATE = {
   showFutTaiex: true,
   macroKey: 'vix',     // active indicator on #macro chart
   macroRange: '6M',    // 1M | 3M | 6M | 1Y | ALL
-  fomcMeetingIdx: 0,   // selected meeting index on #rates
+  fomcMeetingIdx: 0,   // selected meeting index on #fed
+  fedTab: 'current',   // current | compare | probabilities | aggregated | historical | downloads | prior_hikes | dot_chart | dot_table
 };
 
-const VALID_PAGES = ['bottom', 'institutional', 'futures', 'macro', 'rates'];
+const VALID_PAGES = ['bottom', 'institutional', 'futures', 'macro', 'fed', 'cbc'];
 
 function switchPage(page, updateHash = true) {
-  const target = VALID_PAGES.includes(page) ? page : 'bottom';
+  let req = page;
+  let redirectedFromRates = false;
+  if (req === 'rates') {
+    req = 'fed';
+    redirectedFromRates = true;
+  }
+  const target = VALID_PAGES.includes(req) ? req : 'bottom';
   STATE.page = target;
   document.querySelectorAll('#page-nav .nav-pill').forEach((el) => {
     el.classList.toggle('active', el.dataset.page === target);
@@ -36,7 +48,9 @@ function switchPage(page, updateHash = true) {
   document.querySelectorAll('.panel-section[data-page]').forEach((sec) => {
     sec.classList.toggle('page-active', sec.dataset.page === target);
   });
-  if (updateHash && window.location.hash !== `#${target}`) {
+  if (redirectedFromRates) {
+    history.replaceState(null, '', '#fed');
+  } else if (updateHash && window.location.hash !== `#${target}`) {
     history.pushState(null, '', `#${target}`);
   }
   window.scrollTo({ top: 0, behavior: 'instant' });
@@ -49,8 +63,11 @@ function switchPage(page, updateHash = true) {
   if (target === 'macro' && RAW_DATA) {
     requestAnimationFrame(() => renderMacroChart(RAW_DATA));
   }
-  if (target === 'rates' && RAW_DATA) {
-    requestAnimationFrame(() => renderRatesCharts(RAW_DATA));
+  if (target === 'fed' && RAW_DATA) {
+    requestAnimationFrame(() => renderFedActiveView(RAW_DATA));
+  }
+  if (target === 'cbc' && RAW_DATA) {
+    requestAnimationFrame(() => renderCbcCharts(RAW_DATA));
   }
 }
 
@@ -1209,7 +1226,7 @@ function renderMacroChart(d) {
   MACRO_CHART.resize();
 }
 
-/* ==================== SECTION 5: FEDWATCH & TAIWAN CBC RATES ==================== */
+/* ==================== SECTION 5: US FEDWATCH (CME FEDWATCH) ==================== */
 function getTopProbBucket(probs, buckets) {
   let bestB = buckets[0] || '';
   let bestP = -1;
@@ -1223,28 +1240,67 @@ function getTopProbBucket(probs, buckets) {
   return { bucket: bestB, prob: bestP };
 }
 
-function renderRates(d) {
-  const rates = d?.rates;
-  if (!rates || !rates.fed || !rates.taiwan) return;
-  const fed = rates.fed;
-  const tw = rates.taiwan;
+function formatBucketPct(bucket) {
+  if (!bucket || !bucket.includes('-')) return bucket || '--';
+  return bucket
+    .split('-')
+    .map((x) => `${(Number(x) / 100).toFixed(2)}%`)
+    .join(' - ');
+}
+
+function switchFedTab(tab) {
+  STATE.fedTab = tab;
+  document.querySelectorAll('#fed-sidebar .fed-nav-item').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.fedtab === tab);
+  });
+  document.querySelectorAll('#sec-fed .fed-view').forEach((v) => {
+    v.classList.toggle('active', v.dataset.fedview === tab);
+  });
+  const meetingBar = document.getElementById('fed-meeting-bar');
+  if (meetingBar) {
+    meetingBar.style.display = tab === 'current' || tab === 'compare' ? '' : 'none';
+  }
+  if (RAW_DATA && STATE.page === 'fed') {
+    requestAnimationFrame(() => renderFedActiveView(RAW_DATA));
+  }
+}
+
+function renderFedPage(d) {
+  const fed = d?.rates?.fed;
+  if (!fed) return;
   const meetings = Array.isArray(fed.meetings) ? fed.meetings : [];
   if (STATE.fomcMeetingIdx >= meetings.length) STATE.fomcMeetingIdx = 0;
 
   // Source badge
-  const srcBadge = document.getElementById('rates-source-badge');
+  const srcBadge = document.getElementById('fed-source-badge');
   if (srcBadge) {
     srcBadge.textContent =
       fed.source === 'yahoo_zq_futures_live'
         ? '⚡ Yahoo ZQ 聯邦基金期貨即時推算'
-        : '📊 CME FedWatch / 市場共識基準';
+        : '📊 CME FedWatch 基準數據';
   }
 
-  // Top KPI Strip
-  const fedRangeEl = document.getElementById('kpi-fed-range');
-  const fedSubEl = document.getElementById('kpi-fed-sub');
-  if (fedRangeEl) fedRangeEl.textContent = fed.current_range_label || '--';
-  if (fedSubEl) fedSubEl.textContent = `EFFR ${fed.effr}% ｜ 2027 點陣圖中位 ${fed.dot_plot_2027_median}%`;
+  // 13-contract FED FUND FUTURES ticker strip
+  const zqStrip = document.getElementById('fed-zq-strip');
+  if (zqStrip) {
+    const quotes = Array.isArray(fed.zq_quotes) ? fed.zq_quotes : [];
+    zqStrip.innerHTML = quotes
+      .map(
+        (q) => `
+        <div class="zq-item" title="${q.symbol} ｜ 期貨價 ${q.price} ｜ 隱含利率 ${q.implied_rate}%">
+          <span class="zq-code mono">${q.code}</span>
+          <span class="zq-price mono">${Number(q.price).toFixed(3)}</span>
+          <span class="zq-implied mono">${Number(q.implied_rate).toFixed(3)}%</span>
+        </div>`
+      )
+      .join('');
+  }
+
+  // Compact Fed KPI Bar
+  const rangeEl = document.getElementById('kpi-fed-range');
+  const effrEl = document.getElementById('kpi-fed-effr');
+  if (rangeEl) rangeEl.textContent = fed.current_range_label || '--';
+  if (effrEl) effrEl.textContent = `EFFR ${fed.effr ?? '--'}%`;
 
   const nextDateStr = fed.next_meeting_date || meetings[0]?.date || '';
   const todayBase = new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00');
@@ -1255,19 +1311,22 @@ function renderRates(d) {
   if (cdEl) cdEl.textContent = daysLeft !== null ? `${daysLeft} 天` : '-- 天';
   if (ndEl) ndEl.textContent = `下次會議：${nextDateStr || '--'}`;
 
-  const cbcRateEl = document.getElementById('kpi-cbc-rate');
-  const cbcSubEl = document.getElementById('kpi-cbc-sub');
-  if (cbcRateEl) cbcRateEl.textContent = `${tw.current_rate}%`;
-  if (cbcSubEl) cbcSubEl.textContent = `最近決議：${tw.last_decision_date || '--'}`;
+  const dotMedEl = document.getElementById('kpi-fed-dot-median');
+  const dotSubEl = document.getElementById('kpi-fed-dot-sub');
+  if (dotMedEl) dotMedEl.textContent = `${fed.dot_plot_2027_median ?? '--'}%`;
+  if (dotSubEl && fed.dot_plot?.as_of) {
+    dotSubEl.textContent = `${fed.dot_plot.as_of} SEP ｜ ${fed.dot_plot.participants || 19} 位官員`;
+  }
 
-  const fedMid = Array.isArray(fed.current_range_bps)
-    ? (fed.current_range_bps[0] + fed.current_range_bps[1]) / 200
-    : fed.effr;
-  const spreadBps = tw.us_tw_spread ?? Math.round((fedMid - tw.current_rate) * 100);
-  const spreadEl = document.getElementById('kpi-us-tw-spread');
-  const spreadSubEl = document.getElementById('kpi-spread-sub');
-  if (spreadEl) spreadEl.textContent = `${spreadBps >= 0 ? '+' : ''}${spreadBps} bps`;
-  if (spreadSubEl) spreadSubEl.textContent = `Fed 中位 ${fedMid.toFixed(3)}% vs 台灣 ${tw.current_rate}%`;
+  const yeMeeting = meetings.length ? meetings[meetings.length - 1] : null;
+  const yeImplied = yeMeeting ? yeMeeting.implied_rate : fed.effr;
+  const yeDiffBps = yeImplied != null && fed.effr != null ? Math.round((yeImplied - fed.effr) * 100) : null;
+  const yeEl = document.getElementById('kpi-fed-ye-implied');
+  const yeDiffEl = document.getElementById('kpi-fed-ye-diff');
+  if (yeEl) yeEl.textContent = yeImplied != null ? `${yeImplied.toFixed(3)}%` : '--%';
+  if (yeDiffEl) {
+    yeDiffEl.textContent = yeDiffBps !== null ? `較目前 ${yeDiffBps >= 0 ? '+' : ''}${yeDiffBps} bps` : '--';
+  }
 
   // Meeting Selector Pills
   const pillsEl = document.getElementById('fomc-meeting-pills');
@@ -1277,35 +1336,63 @@ function renderRates(d) {
         (m, idx) => `
         <button class="meeting-pill ${idx === STATE.fomcMeetingIdx ? 'active' : ''}" data-fomc-idx="${idx}">
           <span class="mp-date">${m.label}</span>
-          <span class="mp-rate">隱含 ${m.implied_rate.toFixed(2)}%</span>
+          <span class="mp-rate">隱含 ${Number(m.implied_rate).toFixed(2)}%</span>
         </button>`
       )
       .join('');
     pillsEl.querySelectorAll('[data-fomc-idx]').forEach((btn) => {
       btn.addEventListener('click', () => {
         STATE.fomcMeetingIdx = Number(btn.dataset.fomcIdx);
-        renderRates(RAW_DATA);
-        renderFedWatchChart(RAW_DATA);
+        renderFedPage(RAW_DATA);
       });
     });
   }
 
-  // Matrix & Insight
-  renderFedWatchMatrix(d);
-  renderRatesInsight(d);
-  if (STATE.page === 'rates') {
-    requestAnimationFrame(() => renderRatesCharts(d));
+  // Keep meeting bar visibility in sync
+  const meetingBar = document.getElementById('fed-meeting-bar');
+  if (meetingBar) {
+    meetingBar.style.display = STATE.fedTab === 'current' || STATE.fedTab === 'compare' ? '' : 'none';
+  }
+
+  // Pre-render static tables so switching is instant
+  renderFedMatrix(d, 'probabilities');
+  renderFedMatrix(d, 'aggregated');
+  renderFedDotTable(d);
+
+  if (STATE.page === 'fed') {
+    requestAnimationFrame(() => renderFedActiveView(d));
   }
 }
 
-function renderRatesCharts(d) {
-  renderFedWatchChart(d);
-  renderRatesPathChart(d);
-  renderCbcProbsChart(d);
+function renderFedActiveView(d) {
+  if (!d?.rates?.fed) return;
+  const tab = STATE.fedTab;
+  if (tab === 'current') renderFedCurrentView(d);
+  else if (tab === 'compare') renderFedCompareView(d);
+  else if (tab === 'probabilities') renderFedMatrix(d, 'probabilities');
+  else if (tab === 'aggregated') renderFedMatrix(d, 'aggregated');
+  else if (tab === 'historical') renderFedHistoricalView(d);
+  else if (tab === 'prior_hikes') renderFedPriorHikesView(d);
+  else if (tab === 'dot_chart') renderFedDotChart(d);
+  else if (tab === 'dot_table') renderFedDotTable(d);
 }
 
-function renderFedWatchChart(d) {
-  const el = document.getElementById('fedwatch-bar-chart');
+function updateFedMeetingSummary(fed, m, buckets) {
+  const top = getTopProbBucket(m.probs, buckets);
+  const diffBps = Math.round((m.implied_rate - (fed.effr || 4.14)) * 100);
+  const sumEl = document.getElementById('fedwatch-summary-pills');
+  if (sumEl) {
+    sumEl.innerHTML = `
+      <span class="fw-pill gold">主流區間 ${top.bucket} bps (${top.prob.toFixed(1)}%)</span>
+      <span class="fw-pill">隱含利率 ${m.implied_rate.toFixed(3)}% (${diffBps >= 0 ? '+' : ''}${diffBps} bps)</span>
+      <span class="fw-pill">1D ${fmtSigned(m.change_1d ?? 0, 1, 'bp')} ｜ 1W ${fmtSigned(m.change_1w ?? 0, 1, 'bp')}</span>
+    `;
+  }
+  return top;
+}
+
+function renderFedCurrentView(d) {
+  const el = document.getElementById('fed-current-chart');
   if (!el || typeof echarts === 'undefined' || !d?.rates?.fed) return;
   const fed = d.rates.fed;
   const meetings = fed.meetings || [];
@@ -1316,25 +1403,16 @@ function renderFedWatchChart(d) {
   const curBucket = Array.isArray(fed.current_range_bps)
     ? `${fed.current_range_bps[0]}-${fed.current_range_bps[1]}`
     : '400-425';
-  const top = getTopProbBucket(m.probs, buckets);
-  const diffBps = Math.round((m.implied_rate - (fed.effr || 4.14)) * 100);
+  const top = updateFedMeetingSummary(fed, m, buckets);
 
   const metaEl = document.getElementById('fedwatch-meeting-meta');
   if (metaEl) {
     metaEl.textContent = `會議日期 ${m.date}（${m.label}）｜目前目標區間 ${curBucket} bps`;
   }
-  const sumEl = document.getElementById('fedwatch-summary-pills');
-  if (sumEl) {
-    sumEl.innerHTML = `
-      <span class="fw-pill gold">主流區間 ${top.bucket} bps (${top.prob.toFixed(1)}%)</span>
-      <span class="fw-pill">隱含利率 ${m.implied_rate.toFixed(3)}% (${diffBps >= 0 ? '+' : ''}${diffBps} bps)</span>
-      <span class="fw-pill">1D ${fmtSigned(m.change_1d ?? 0, 1, 'bp')} ｜ 1W ${fmtSigned(m.change_1w ?? 0, 1, 'bp')}</span>
-    `;
-  }
 
-  if (!FEDWATCH_CHART) {
-    FEDWATCH_CHART = echarts.init(el);
-    window.addEventListener('resize', () => FEDWATCH_CHART && FEDWATCH_CHART.resize());
+  if (!FED_CURRENT_CHART) {
+    FED_CURRENT_CHART = echarts.init(el);
+    window.addEventListener('resize', () => FED_CURRENT_CHART && FED_CURRENT_CHART.resize());
   }
 
   const barData = buckets.map((b) => {
@@ -1362,10 +1440,10 @@ function renderFedWatchChart(d) {
     };
   });
 
-  FEDWATCH_CHART.setOption(
+  FED_CURRENT_CHART.setOption(
     {
       backgroundColor: 'transparent',
-      animationDuration: 300,
+      animationDuration: 280,
       tooltip: {
         trigger: 'axis',
         axisPointer: { type: 'shadow' },
@@ -1374,13 +1452,14 @@ function renderFedWatchChart(d) {
         textStyle: { color: '#e8edf5', fontSize: 12, fontFamily: 'JetBrains Mono, monospace' },
         formatter: (ps) => {
           if (!ps?.length) return '';
-          const idx = ps[0].dataIndex;
-          const b = buckets[idx];
+          const b = buckets[ps[0].dataIndex];
           const val = Number(m.probs?.[b] ?? 0);
-          const parts = b.split('-').map((x) => (Number(x) / 100).toFixed(2) + '%');
+          const p1d = Number(m.probs_1d_ago?.[b] ?? 0);
+          const p1w = Number(m.probs_1w_ago?.[b] ?? 0);
           return `<div style="font-weight:700;color:#f5c451;margin-bottom:4px">${m.label}</div>
-            <div>目標利率：<b>${parts.join(' - ')}</b> (${b} bps)</div>
-            <div>市場隱含機率：<b style="color:#f5c451">${val.toFixed(1)}%</b></div>
+            <div>目標利率：<b>${formatBucketPct(b)}</b> (${b} bps)</div>
+            <div>目前機率：<b style="color:#f5c451">${val.toFixed(1)}%</b></div>
+            <div>1 日前：<b>${p1d.toFixed(1)}%</b> ｜ 1 週前：<b>${p1w.toFixed(1)}%</b></div>
             ${b === curBucket ? '<div style="color:#38bdf8;margin-top:2px">★ 目前聯準會目標區間</div>' : ''}`;
         },
       },
@@ -1419,16 +1498,149 @@ function renderFedWatchChart(d) {
     },
     { notMerge: true }
   );
-  FEDWATCH_CHART.resize();
+  FED_CURRENT_CHART.resize();
+
+  // Breakdown table
+  const tb = document.getElementById('fed-current-table-body');
+  if (tb) {
+    tb.innerHTML = buckets
+      .map((b) => {
+        const cur = Number(m.probs?.[b] ?? 0);
+        const d1 = Number(m.probs_1d_ago?.[b] ?? 0);
+        const w1 = Number(m.probs_1w_ago?.[b] ?? 0);
+        const chg1d = cur - d1;
+        const chg1w = cur - w1;
+        const isTop = b === top.bucket && cur > 0;
+        return `
+          <tr class="${isTop ? 'active-row' : ''}">
+            <td><strong>${b}${b === curBucket ? ' ★' : ''}</strong></td>
+            <td style="color:var(--text-dim)">${formatBucketPct(b)}</td>
+            <td style="color:${isTop ? 'var(--gold)' : '#fff'};font-weight:700">${cur.toFixed(1)}%</td>
+            <td>${d1.toFixed(1)}%</td>
+            <td>${w1.toFixed(1)}%</td>
+            <td class="${chg1d > 0 ? 'pos' : chg1d < 0 ? 'neg' : ''}">${fmtSigned(chg1d, 1, '%')}</td>
+            <td class="${chg1w > 0 ? 'pos' : chg1w < 0 ? 'neg' : ''}">${fmtSigned(chg1w, 1, '%')}</td>
+          </tr>`;
+      })
+      .join('');
+  }
 }
 
-function renderFedWatchMatrix(d) {
-  const headEl = document.getElementById('fedwatch-matrix-head');
-  const bodyEl = document.getElementById('fedwatch-matrix-body');
+function renderFedCompareView(d) {
+  const el = document.getElementById('fed-compare-chart');
+  if (!el || typeof echarts === 'undefined' || !d?.rates?.fed) return;
+  const fed = d.rates.fed;
+  const meetings = fed.meetings || [];
+  const m = meetings[STATE.fomcMeetingIdx] || meetings[0];
+  if (!m) return;
+
+  const buckets = fed.buckets || Object.keys(m.probs || {});
+  const curBucket = Array.isArray(fed.current_range_bps)
+    ? `${fed.current_range_bps[0]}-${fed.current_range_bps[1]}`
+    : '400-425';
+  updateFedMeetingSummary(fed, m, buckets);
+
+  const metaEl = document.getElementById('fed-compare-meta');
+  if (metaEl) {
+    metaEl.textContent = `${m.label}（${m.date}）｜比較最新即時機率 vs 1 日前 vs 1 週前`;
+  }
+
+  if (!FED_COMPARE_CHART) {
+    FED_COMPARE_CHART = echarts.init(el);
+    window.addEventListener('resize', () => FED_COMPARE_CHART && FED_COMPARE_CHART.resize());
+  }
+
+  FED_COMPARE_CHART.setOption(
+    {
+      backgroundColor: 'transparent',
+      animationDuration: 280,
+      legend: {
+        top: 0,
+        textStyle: { color: '#c6d0e0', fontSize: 12 },
+        data: ['目前 (Current)', '1 日前 (1D Ago)', '1 週前 (1W Ago)'],
+      },
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        backgroundColor: 'rgba(13, 17, 26, 0.96)',
+        borderColor: '#2a354b',
+        textStyle: { color: '#e8edf5', fontSize: 12, fontFamily: 'JetBrains Mono, monospace' },
+      },
+      grid: { left: 54, right: 24, top: 40, bottom: 50 },
+      xAxis: {
+        type: 'category',
+        data: buckets.map((b) => (b === curBucket ? `${b}\n(現況)` : b)),
+        axisLine: { lineStyle: { color: '#222b3d' } },
+        axisLabel: { color: '#c6d0e0', fontSize: 11.5, fontFamily: 'JetBrains Mono, monospace', interval: 0 },
+      },
+      yAxis: {
+        type: 'value',
+        name: '機率 (%)',
+        max: 100,
+        nameTextStyle: { color: '#8b97ad', fontSize: 11 },
+        axisLabel: { color: '#8b97ad', formatter: '{value}%' },
+        splitLine: { lineStyle: { color: 'rgba(139, 151, 173, 0.12)' } },
+      },
+      series: [
+        {
+          name: '目前 (Current)',
+          type: 'bar',
+          barMaxWidth: 24,
+          itemStyle: { color: '#f5c451', borderRadius: [4, 4, 0, 0] },
+          data: buckets.map((b) => Number(m.probs?.[b] ?? 0)),
+        },
+        {
+          name: '1 日前 (1D Ago)',
+          type: 'bar',
+          barMaxWidth: 24,
+          itemStyle: { color: '#38bdf8', borderRadius: [4, 4, 0, 0] },
+          data: buckets.map((b) => Number(m.probs_1d_ago?.[b] ?? 0)),
+        },
+        {
+          name: '1 週前 (1W Ago)',
+          type: 'bar',
+          barMaxWidth: 24,
+          itemStyle: { color: '#94a3b8', borderRadius: [4, 4, 0, 0] },
+          data: buckets.map((b) => Number(m.probs_1w_ago?.[b] ?? 0)),
+        },
+      ],
+    },
+    { notMerge: true }
+  );
+  FED_COMPARE_CHART.resize();
+
+  const tb = document.getElementById('fed-compare-table-body');
+  if (tb) {
+    tb.innerHTML = buckets
+      .map((b) => {
+        const cur = Number(m.probs?.[b] ?? 0);
+        const d1 = Number(m.probs_1d_ago?.[b] ?? 0);
+        const w1 = Number(m.probs_1w_ago?.[b] ?? 0);
+        const chg1d = cur - d1;
+        const chg1w = cur - w1;
+        return `
+          <tr>
+            <td><strong>${b}${b === curBucket ? ' ★' : ''}</strong></td>
+            <td style="color:var(--gold);font-weight:700">${cur.toFixed(1)}%</td>
+            <td>${d1.toFixed(1)}%</td>
+            <td class="${chg1d > 0 ? 'pos' : chg1d < 0 ? 'neg' : ''}">${fmtSigned(chg1d, 1, '%')}</td>
+            <td>${w1.toFixed(1)}%</td>
+            <td class="${chg1w > 0 ? 'pos' : chg1w < 0 ? 'neg' : ''}">${fmtSigned(chg1w, 1, '%')}</td>
+          </tr>`;
+      })
+      .join('');
+  }
+}
+
+function renderFedMatrix(d, mode) {
+  const isAgg = mode === 'aggregated';
+  const headEl = document.getElementById(isAgg ? 'fed-agg-matrix-head' : 'fed-prob-matrix-head');
+  const bodyEl = document.getElementById(isAgg ? 'fed-agg-matrix-body' : 'fed-prob-matrix-body');
   if (!headEl || !bodyEl || !d?.rates?.fed) return;
+
   const fed = d.rates.fed;
   const buckets = fed.buckets || [];
-  const meetings = fed.meetings || [];
+  const meetings = isAgg ? (fed.aggregated_meetings || fed.meetings || []) : (fed.meetings || []);
   const curBucket = Array.isArray(fed.current_range_bps)
     ? `${fed.current_range_bps[0]}-${fed.current_range_bps[1]}`
     : '400-425';
@@ -1458,7 +1670,7 @@ function renderFedWatchMatrix(d) {
       return `
         <tr class="${idx === STATE.fomcMeetingIdx ? 'active-row' : ''}" data-matrix-idx="${idx}">
           <td><strong>${m.label}</strong></td>
-          <td style="color:var(--gold)">${m.implied_rate.toFixed(3)}%</td>
+          <td style="color:var(--gold)">${Number(m.implied_rate).toFixed(3)}%</td>
           ${cells}
           <td style="color:var(--cyan)">${top.bucket} (${top.prob.toFixed(1)}%)</td>
         </tr>`;
@@ -1468,26 +1680,598 @@ function renderFedWatchMatrix(d) {
   bodyEl.querySelectorAll('[data-matrix-idx]').forEach((tr) => {
     tr.addEventListener('click', () => {
       STATE.fomcMeetingIdx = Number(tr.dataset.matrixIdx);
-      renderRates(RAW_DATA);
-      renderFedWatchChart(RAW_DATA);
+      renderFedPage(RAW_DATA);
+      switchFedTab('current');
     });
   });
 }
 
-function renderRatesPathChart(d) {
-  const el = document.getElementById('rates-path-chart');
+function renderFedHistoricalView(d) {
+  const el = document.getElementById('fed-historical-chart');
+  if (!el || typeof echarts === 'undefined' || !d?.rates?.fed) return;
+  const hist = Array.isArray(d.rates.fed.historical_implied) ? d.rates.fed.historical_implied : [];
+  if (!hist.length) return;
+
+  const latest = hist[hist.length - 1];
+  const pill = document.getElementById('fed-hist-latest-pill');
+  if (pill && latest) {
+    pill.textContent = `${latest.date} ｜ 升息機率 ${latest.hike_prob_pct}% ｜ 隱含 ${latest.implied_rate}%`;
+  }
+
+  if (!FED_HIST_CHART) {
+    FED_HIST_CHART = echarts.init(el);
+    window.addEventListener('resize', () => FED_HIST_CHART && FED_HIST_CHART.resize());
+  }
+
+  FED_HIST_CHART.setOption(
+    {
+      backgroundColor: 'transparent',
+      animationDuration: 300,
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: 'rgba(13, 17, 26, 0.96)',
+        borderColor: '#2a354b',
+        textStyle: { color: '#e8edf5', fontSize: 12, fontFamily: 'JetBrains Mono, monospace' },
+        formatter: (ps) => {
+          if (!ps?.length) return '';
+          const r = hist[ps[0].dataIndex];
+          if (!r) return '';
+          return `<div style="font-weight:700;color:#f5c451;margin-bottom:4px">${r.date}</div>
+            <div>ZQG7 期貨價：<b>${Number(r.price).toFixed(3)}</b></div>
+            <div>隱含利率：<b style="color:#38bdf8">${Number(r.implied_rate).toFixed(3)}%</b></div>
+            <div>1月會議升息1碼機率：<b style="color:#f5c451">${Number(r.hike_prob_pct).toFixed(1)}%</b></div>`;
+        },
+      },
+      legend: {
+        top: 0,
+        textStyle: { color: '#c6d0e0', fontSize: 12 },
+        data: ['1月會議升息1碼機率 (%)', 'ZQG7 隱含利率 (%)'],
+      },
+      grid: { left: 54, right: 60, top: 40, bottom: 44 },
+      xAxis: {
+        type: 'category',
+        data: hist.map((r) => r.date),
+        boundaryGap: false,
+        axisLine: { lineStyle: { color: '#222b3d' } },
+        axisLabel: { color: '#8b97ad', fontSize: 11 },
+      },
+      yAxis: [
+        {
+          type: 'value',
+          name: '升息機率 (%)',
+          min: 0,
+          max: 100,
+          nameTextStyle: { color: '#f5c451', fontSize: 11 },
+          axisLabel: { color: '#f5c451', formatter: '{value}%' },
+          splitLine: { lineStyle: { color: 'rgba(139, 151, 173, 0.12)' } },
+        },
+        {
+          type: 'value',
+          name: '隱含利率 (%)',
+          scale: true,
+          nameTextStyle: { color: '#38bdf8', fontSize: 11 },
+          axisLabel: { color: '#38bdf8', formatter: (v) => `${Number(v).toFixed(2)}%` },
+          splitLine: { show: false },
+        },
+      ],
+      series: [
+        {
+          name: '1月會議升息1碼機率 (%)',
+          type: 'line',
+          yAxisIndex: 0,
+          smooth: false,
+          symbol: 'circle',
+          symbolSize: 5,
+          lineStyle: { color: '#f5c451', width: 2.3 },
+          itemStyle: { color: '#f5c451' },
+          areaStyle: {
+            color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+              { offset: 0, color: 'rgba(245, 196, 81, 0.28)' },
+              { offset: 1, color: 'rgba(245, 196, 81, 0.02)' },
+            ]),
+          },
+          data: hist.map((r) => r.hike_prob_pct),
+        },
+        {
+          name: 'ZQG7 隱含利率 (%)',
+          type: 'line',
+          yAxisIndex: 1,
+          smooth: false,
+          symbol: 'none',
+          lineStyle: { color: '#38bdf8', width: 1.8, type: 'dashed' },
+          itemStyle: { color: '#38bdf8' },
+          data: hist.map((r) => r.implied_rate),
+        },
+      ],
+    },
+    { notMerge: true }
+  );
+  FED_HIST_CHART.resize();
+}
+
+function downloadFedCsv(kind) {
+  const fed = RAW_DATA?.rates?.fed;
+  if (!fed) return;
+  const dateTag = RAW_DATA.data_date || new Date().toISOString().slice(0, 10);
+  const buckets = fed.buckets || [];
+  let filename = `fedwatch_${kind}_${dateTag}.csv`;
+  let rows = [];
+
+  if (kind === 'zq') {
+    rows.push(['合約代碼', 'Yahoo代號', '期貨報價', '隱含利率(%)']);
+    for (const q of fed.zq_quotes || []) {
+      rows.push([q.code, q.symbol, q.price, q.implied_rate]);
+    }
+  } else if (kind === 'conditional' || kind === 'aggregated') {
+    const src = kind === 'aggregated' ? (fed.aggregated_meetings || []) : (fed.meetings || []);
+    rows.push(['FOMC會議日期', '標籤', '隱含利率(%)', '1D變動(bp)', '1W變動(bp)', ...buckets.map((b) => `${b} bps (%)`)]);
+    for (const m of src) {
+      rows.push([
+        m.date,
+        m.label,
+        m.implied_rate,
+        m.change_1d ?? 0,
+        m.change_1w ?? 0,
+        ...buckets.map((b) => Number(m.probs?.[b] ?? 0).toFixed(1)),
+      ]);
+    }
+  } else if (kind === 'historical') {
+    rows.push(['日期', 'ZQG7期貨價', '隱含利率(%)', '1月會議升息1碼機率(%)']);
+    for (const r of fed.historical_implied || []) {
+      rows.push([r.date, r.price, r.implied_rate, r.hike_prob_pct]);
+    }
+  }
+
+  const csv = '\uFEFF' + rows.map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function renderFedPriorHikesView(d) {
+  const el = document.getElementById('fed-prior-chart');
+  const tb = document.getElementById('fed-prior-table-body');
+  const list = Array.isArray(d?.rates?.fed?.prior_hikes) ? d.rates.fed.prior_hikes : [];
+  if (!list.length) return;
+
+  if (el && typeof echarts !== 'undefined') {
+    if (!FED_PRIOR_CHART) {
+      FED_PRIOR_CHART = echarts.init(el);
+      window.addEventListener('resize', () => FED_PRIOR_CHART && FED_PRIOR_CHART.resize());
+    }
+    FED_PRIOR_CHART.setOption(
+      {
+        backgroundColor: 'transparent',
+        animationDuration: 300,
+        tooltip: {
+          trigger: 'axis',
+          backgroundColor: 'rgba(13, 17, 26, 0.96)',
+          borderColor: '#2a354b',
+          textStyle: { color: '#e8edf5', fontSize: 12, fontFamily: 'JetBrains Mono, monospace' },
+          formatter: (ps) => {
+            if (!ps?.length) return '';
+            const r = list[ps[0].dataIndex];
+            if (!r) return '';
+            const act = r.change_bps > 0 ? `升息 +${r.change_bps} bps` : r.change_bps < 0 ? `降息 ${r.change_bps} bps` : '維持不變';
+            return `<div style="font-weight:700;color:#f5c451;margin-bottom:4px">${r.date}</div>
+              <div>決議：<b>${act}</b></div>
+              <div>目標區間：<b>${r.range}</b></div>
+              <div>中位利率：<b style="color:#f5c451">${r.mid}%</b></div>`;
+          },
+        },
+        grid: { left: 54, right: 24, top: 30, bottom: 44 },
+        xAxis: {
+          type: 'category',
+          data: list.map((r) => r.date),
+          axisLine: { lineStyle: { color: '#222b3d' } },
+          axisLabel: { color: '#8b97ad', fontSize: 11 },
+        },
+        yAxis: {
+          type: 'value',
+          name: '中位利率 (%)',
+          min: 0,
+          max: 6,
+          nameTextStyle: { color: '#8b97ad', fontSize: 11 },
+          axisLabel: { color: '#8b97ad', formatter: (v) => `${v.toFixed(1)}%` },
+          splitLine: { lineStyle: { color: 'rgba(139, 151, 173, 0.12)' } },
+        },
+        series: [
+          {
+            name: 'Fed 目標利率中位 (%)',
+            type: 'line',
+            step: 'end',
+            symbol: 'circle',
+            symbolSize: 6,
+            lineStyle: { color: '#f5c451', width: 2.5 },
+            itemStyle: { color: '#f5c451' },
+            areaStyle: {
+              color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                { offset: 0, color: 'rgba(245, 196, 81, 0.25)' },
+                { offset: 1, color: 'rgba(245, 196, 81, 0.02)' },
+              ]),
+            },
+            data: list.map((r) => r.mid),
+          },
+        ],
+      },
+      { notMerge: true }
+    );
+    FED_PRIOR_CHART.resize();
+  }
+
+  if (tb) {
+    tb.innerHTML = [...list]
+      .reverse()
+      .map((r) => {
+        const cls = r.change_bps > 0 ? 'hike' : r.change_bps < 0 ? 'cut' : 'hold';
+        const actText = r.change_bps > 0 ? '升息' : r.change_bps < 0 ? '降息' : '按兵不動';
+        const bpsText = r.change_bps > 0 ? `+${r.change_bps}` : `${r.change_bps}`;
+        return `
+          <tr>
+            <td><strong>${r.date}</strong></td>
+            <td><span class="prior-chg-badge ${cls}">${actText}</span></td>
+            <td style="color:${r.change_bps > 0 ? '#f87171' : r.change_bps < 0 ? '#4ade80' : 'var(--text-dim)'}">${bpsText} bps</td>
+            <td>${r.range}</td>
+            <td style="color:var(--gold);font-weight:700">${Number(r.mid).toFixed(3)}%</td>
+          </tr>`;
+      })
+      .join('');
+  }
+}
+
+function renderFedDotChart(d) {
+  const el = document.getElementById('fed-dot-chart');
+  const dp = d?.rates?.fed?.dot_plot;
+  if (!el || typeof echarts === 'undefined' || !dp) return;
+
+  const asOfEl = document.getElementById('fed-dot-asof-pill');
+  if (asOfEl) {
+    asOfEl.textContent = `SEP 基準日 ${dp.as_of || '--'} ｜ 共 ${dp.participants || 19} 位官員`;
+  }
+
+  if (!FED_DOT_CHART) {
+    FED_DOT_CHART = echarts.init(el);
+    window.addEventListener('resize', () => FED_DOT_CHART && FED_DOT_CHART.resize());
+  }
+
+  const years = dp.years || ['2026', '2027', '2028', 'Longer Run'];
+  const yearLabels = years.map((y) => (y === 'Longer Run' ? '長期 (Longer Run)' : `${y} 年底`));
+
+  // Spread dots horizontally around each year's integer index
+  const scatterData = [];
+  let minRate = 99;
+  let maxRate = 0;
+  years.forEach((y, xIdx) => {
+    const entries = dp.dots?.[y] || [];
+    for (const item of entries) {
+      const rate = Number(item.rate);
+      const count = Number(item.count || 0);
+      if (count <= 0) continue;
+      if (rate < minRate) minRate = rate;
+      if (rate > maxRate) maxRate = rate;
+      const step = count > 8 ? 0.048 : 0.062;
+      for (let i = 0; i < count; i++) {
+        const offset = (i - (count - 1) / 2) * step;
+        scatterData.push({
+          value: [Number((xIdx + offset).toFixed(4)), rate],
+          yearLabel: yearLabels[xIdx],
+          count,
+        });
+      }
+    }
+  });
+
+  const medianLineData = years.map((y, xIdx) => [xIdx, Number(dp.medians?.[y] ?? 0)]);
+
+  FED_DOT_CHART.setOption(
+    {
+      backgroundColor: 'transparent',
+      animationDuration: 300,
+      legend: {
+        top: 0,
+        textStyle: { color: '#c6d0e0', fontSize: 12 },
+        data: ['FOMC 官員預測 (共19位/年)', '點陣圖中位數 (Median)'],
+      },
+      tooltip: {
+        trigger: 'item',
+        backgroundColor: 'rgba(13, 17, 26, 0.96)',
+        borderColor: '#2a354b',
+        textStyle: { color: '#e8edf5', fontSize: 12, fontFamily: 'JetBrains Mono, monospace' },
+        formatter: (p) => {
+          if (p.seriesType === 'line') {
+            const idx = Math.round(p.value[0]);
+            return `<div style="font-weight:700;color:#f5c451">${yearLabels[idx]}</div>
+              <div>點陣圖中位數：<b style="color:#f5c451">${Number(p.value[1]).toFixed(3)}%</b></div>`;
+          }
+          const dItem = p.data;
+          return `<div style="font-weight:700;color:#38bdf8">${dItem.yearLabel}</div>
+            <div>預測目標利率中位：<b>${Number(dItem.value[1]).toFixed(3)}%</b></div>
+            <div>該檔位官員人數：<b style="color:#f5c451">${dItem.count} 位</b></div>`;
+        },
+      },
+      grid: { left: 58, right: 30, top: 44, bottom: 44 },
+      xAxis: {
+        type: 'value',
+        min: -0.5,
+        max: years.length - 0.5,
+        interval: 1,
+        axisLine: { lineStyle: { color: '#222b3d' } },
+        splitLine: { lineStyle: { color: 'rgba(139, 151, 173, 0.08)', type: 'dashed' } },
+        axisLabel: {
+          color: '#e8edf5',
+          fontSize: 12,
+          fontWeight: 600,
+          formatter: (v) => (Number.isInteger(v) && yearLabels[v] ? yearLabels[v] : ''),
+        },
+      },
+      yAxis: {
+        type: 'value',
+        name: '目標利率 (%)',
+        min: Math.max(2, Math.floor((minRate - 0.35) * 4) / 4),
+        max: Math.ceil((maxRate + 0.35) * 4) / 4,
+        interval: 0.25,
+        nameTextStyle: { color: '#8b97ad', fontSize: 11 },
+        axisLabel: { color: '#8b97ad', formatter: (v) => `${Number(v).toFixed(2)}%` },
+        splitLine: { lineStyle: { color: 'rgba(139, 151, 173, 0.12)' } },
+      },
+      series: [
+        {
+          name: 'FOMC 官員預測 (共19位/年)',
+          type: 'scatter',
+          symbolSize: 10,
+          itemStyle: {
+            color: '#38bdf8',
+            borderColor: '#0b0e14',
+            borderWidth: 1,
+            shadowBlur: 6,
+            shadowColor: 'rgba(56, 189, 248, 0.4)',
+          },
+          data: scatterData,
+        },
+        {
+          name: '點陣圖中位數 (Median)',
+          type: 'line',
+          symbol: 'diamond',
+          symbolSize: 11,
+          lineStyle: { color: '#f5c451', width: 2.5 },
+          itemStyle: { color: '#f5c451', borderColor: '#0b0e14', borderWidth: 1.5 },
+          label: {
+            show: true,
+            position: 'top',
+            distance: 8,
+            color: '#f5c451',
+            fontFamily: 'JetBrains Mono, monospace',
+            fontWeight: 700,
+            fontSize: 11.5,
+            backgroundColor: 'rgba(11, 14, 20, 0.85)',
+            padding: [2, 6],
+            borderRadius: 4,
+            formatter: ({ value }) => `${Number(value[1]).toFixed(3)}%`,
+          },
+          data: medianLineData,
+          z: 5,
+        },
+      ],
+    },
+    { notMerge: true }
+  );
+  FED_DOT_CHART.resize();
+}
+
+function renderFedDotTable(d) {
+  const headEl = document.getElementById('fed-dot-table-head');
+  const bodyEl = document.getElementById('fed-dot-table-body');
+  const dp = d?.rates?.fed?.dot_plot;
+  if (!headEl || !bodyEl || !dp) return;
+
+  const years = dp.years || ['2026', '2027', '2028', 'Longer Run'];
+  const rateSet = new Set();
+  const lookup = {};
+  for (const y of years) {
+    lookup[y] = new Map();
+    for (const item of dp.dots?.[y] || []) {
+      const r = Number(item.rate);
+      rateSet.add(r);
+      lookup[y].set(r, Number(item.count || 0));
+    }
+  }
+  const sortedRates = Array.from(rateSet).sort((a, b) => b - a);
+
+  headEl.innerHTML = `
+    <tr>
+      <th>目標利率中位 (%)</th>
+      ${years.map((y) => `<th>${y === 'Longer Run' ? '長期 (Longer Run)' : `${y} 年底`}</th>`).join('')}
+    </tr>`;
+
+  const dataRows = sortedRates
+    .map((r) => {
+      const cells = years
+        .map((y) => {
+          const cnt = lookup[y].get(r) || 0;
+          const isMed = Math.abs(Number(dp.medians?.[y] ?? -1) - r) < 0.001;
+          return `<td class="${isMed ? 'dot-median-cell' : cnt === 0 ? 'prob-cell zero' : ''}">${cnt > 0 ? `${cnt} 人` : '—'}${isMed ? ' ★' : ''}</td>`;
+        })
+        .join('');
+      return `<tr><td><strong>${r.toFixed(3)}%</strong></td>${cells}</tr>`;
+    })
+    .join('');
+
+  const medianRow = `
+    <tr class="dot-summary-row">
+      <td>中位數 (Median)</td>
+      ${years.map((y) => `<td>${Number(dp.medians?.[y] ?? 0).toFixed(3)}%</td>`).join('')}
+    </tr>`;
+  const totalRow = `
+    <tr class="dot-summary-row">
+      <td>參與投票人數 (Total)</td>
+      ${years
+        .map((y) => {
+          const sum = (dp.dots?.[y] || []).reduce((acc, it) => acc + Number(it.count || 0), 0);
+          return `<td style="color:var(--cyan)">${sum} 位</td>`;
+        })
+        .join('')}
+    </tr>`;
+
+  bodyEl.innerHTML = dataRows + medianRow + totalRow;
+}
+
+/* ==================== SECTION 6: TAIWAN CBC RATES ==================== */
+function renderCbcPage(d) {
+  const rates = d?.rates;
+  if (!rates || !rates.taiwan || !rates.fed) return;
+  const tw = rates.taiwan;
+  const fed = rates.fed;
+
+  // KPI 1: Taiwan Discount Rate
+  const cbcRateEl = document.getElementById('kpi-cbc-rate');
+  if (cbcRateEl) cbcRateEl.textContent = `${tw.current_rate}%`;
+
+  // KPI 2: Last Decision
+  const lastDecEl = document.getElementById('kpi-cbc-last-decision');
+  const lastSubEl = document.getElementById('kpi-cbc-last-sub');
+  if (lastDecEl) {
+    const dt = (tw.last_decision_date || '2026-12-17').replace(/-/g, '/');
+    lastDecEl.textContent = `${dt} 升息半碼`;
+  }
+  if (lastSubEl) {
+    lastSubEl.textContent = '終結連 10 季凍漲・創 18 年新高';
+  }
+
+  // KPI 3: US-TW Spread
+  const fedMid = Array.isArray(fed.current_range_bps)
+    ? (fed.current_range_bps[0] + fed.current_range_bps[1]) / 200
+    : fed.effr;
+  const spreadBps = tw.us_tw_spread ?? Math.round((fedMid - tw.current_rate) * 100);
+  const spreadEl = document.getElementById('kpi-us-tw-spread');
+  const spreadSubEl = document.getElementById('kpi-spread-sub');
+  if (spreadEl) spreadEl.textContent = `${spreadBps >= 0 ? '+' : ''}${spreadBps} bps`;
+  if (spreadSubEl) spreadSubEl.textContent = `Fed 中位 ${fedMid.toFixed(3)}% vs 台灣 ${tw.current_rate}%`;
+
+  // KPI 4: Next CBC Meeting
+  const nextM = tw.meetings_2027?.[0];
+  const nextEl = document.getElementById('kpi-cbc-next-meeting');
+  const nextSubEl = document.getElementById('kpi-cbc-next-sub');
+  if (nextEl) {
+    const dt = (nextM?.date || '2027-03-18').replace(/-/g, '/');
+    nextEl.textContent = dt;
+  }
+  if (nextSubEl && nextM?.date) {
+    const todayBase = new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00');
+    const targetDate = new Date(nextM.date + 'T00:00:00');
+    const days = Math.max(0, Math.round((targetDate - todayBase) / 86400000));
+    nextSubEl.textContent = `${nextM.label}（倒數 ${days} 天）`;
+  }
+
+  const histPill = document.getElementById('cbc-hist-pill');
+  if (histPill) histPill.textContent = `現行重貼現率 ${tw.current_rate}%`;
+
+  renderCbcInsight(d);
+  if (STATE.page === 'cbc') {
+    requestAnimationFrame(() => renderCbcCharts(d));
+  }
+}
+
+function renderCbcCharts(d) {
+  renderCbcHistoryChart(d);
+  renderCbcProbsChart(d);
+  renderCbcPathChart(d);
+}
+
+function renderCbcHistoryChart(d) {
+  const el = document.getElementById('cbc-history-chart');
+  const hist = Array.isArray(d?.rates?.taiwan?.history) ? d.rates.taiwan.history : [];
+  if (!el || typeof echarts === 'undefined' || !hist.length) return;
+
+  if (!CBC_HIST_CHART) {
+    CBC_HIST_CHART = echarts.init(el);
+    window.addEventListener('resize', () => CBC_HIST_CHART && CBC_HIST_CHART.resize());
+  }
+
+  CBC_HIST_CHART.setOption(
+    {
+      backgroundColor: 'transparent',
+      animationDuration: 300,
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: 'rgba(13, 17, 26, 0.96)',
+        borderColor: '#2a354b',
+        textStyle: { color: '#e8edf5', fontSize: 12, fontFamily: 'JetBrains Mono, monospace' },
+        formatter: (ps) => {
+          if (!ps?.length) return '';
+          const r = hist[ps[0].dataIndex];
+          if (!r) return '';
+          return `<div style="font-weight:700;color:#f5c451;margin-bottom:4px">${r.date}</div>
+            <div>台灣重貼現率：<b style="color:#38bdf8">${Number(r.rate).toFixed(3)}%</b></div>`;
+        },
+      },
+      grid: { left: 56, right: 28, top: 32, bottom: 42 },
+      xAxis: {
+        type: 'category',
+        data: hist.map((r) => r.date),
+        axisLine: { lineStyle: { color: '#222b3d' } },
+        axisLabel: { color: '#c6d0e0', fontSize: 11.5 },
+      },
+      yAxis: {
+        type: 'value',
+        name: '重貼現率 (%)',
+        min: 1.0,
+        max: 2.5,
+        nameTextStyle: { color: '#8b97ad', fontSize: 11 },
+        axisLabel: { color: '#8b97ad', formatter: (v) => `${Number(v).toFixed(2)}%` },
+        splitLine: { lineStyle: { color: 'rgba(139, 151, 173, 0.12)' } },
+      },
+      series: [
+        {
+          name: '台灣重貼現率 (%)',
+          type: 'line',
+          step: 'end',
+          symbol: 'circle',
+          symbolSize: 8,
+          lineStyle: { color: '#38bdf8', width: 2.8 },
+          itemStyle: { color: '#f5c451', borderColor: '#38bdf8', borderWidth: 2 },
+          label: {
+            show: true,
+            position: 'top',
+            color: '#e8edf5',
+            fontFamily: 'JetBrains Mono, monospace',
+            fontSize: 11,
+            fontWeight: 700,
+            formatter: ({ value }) => `${Number(value).toFixed(3)}%`,
+          },
+          areaStyle: {
+            color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+              { offset: 0, color: 'rgba(56, 189, 248, 0.28)' },
+              { offset: 1, color: 'rgba(56, 189, 248, 0.02)' },
+            ]),
+          },
+          data: hist.map((r) => r.rate),
+        },
+      ],
+    },
+    { notMerge: true }
+  );
+  CBC_HIST_CHART.resize();
+}
+
+function renderCbcPathChart(d) {
+  const el = document.getElementById('cbc-path-chart');
   if (!el || typeof echarts === 'undefined' || !d?.rates) return;
   const fed = d.rates.fed;
   const tw = d.rates.taiwan;
   const fedMeetings = fed.meetings || [];
   const cbcMeetings = tw.meetings_2027 || [];
 
-  if (!RATES_PATH_CHART) {
-    RATES_PATH_CHART = echarts.init(el);
-    window.addEventListener('resize', () => RATES_PATH_CHART && RATES_PATH_CHART.resize());
+  if (!CBC_PATH_CHART) {
+    CBC_PATH_CHART = echarts.init(el);
+    window.addEventListener('resize', () => CBC_PATH_CHART && CBC_PATH_CHART.resize());
   }
 
-  // Build unified 2026/12 -> 2027/12 timeline
   const timeline = [
     { key: '2026-12', label: '目前\n(26/12)' },
     { key: '2027-01', label: '27/01' },
@@ -1509,7 +2293,7 @@ function renderRatesPathChart(d) {
   const fedSeries = timeline.map((t) => (fedMap.has(t.key) ? fedMap.get(t.key) : null));
   const cbcSeries = timeline.map((t) => (cbcMap.has(t.key) ? cbcMap.get(t.key) : null));
 
-  RATES_PATH_CHART.setOption(
+  CBC_PATH_CHART.setOption(
     {
       backgroundColor: 'transparent',
       animationDuration: 300,
@@ -1601,7 +2385,7 @@ function renderRatesPathChart(d) {
     },
     { notMerge: true }
   );
-  RATES_PATH_CHART.resize();
+  CBC_PATH_CHART.resize();
 }
 
 function renderCbcProbsChart(d) {
@@ -1633,8 +2417,7 @@ function renderCbcProbsChart(d) {
         textStyle: { color: '#e8edf5', fontSize: 12, fontFamily: 'JetBrains Mono, monospace' },
         formatter: (ps) => {
           if (!ps?.length) return '';
-          const idx = ps[0].dataIndex;
-          const m = meetings[idx];
+          const m = meetings[ps[0].dataIndex];
           if (!m) return '';
           let html = `<div style="font-weight:700;color:#f5c451;margin-bottom:4px">${m.label}</div>`;
           for (const p of ps) {
@@ -1684,37 +2467,30 @@ function renderCbcProbsChart(d) {
   CBC_PROBS_CHART.resize();
 }
 
-function renderRatesInsight(d) {
-  const bodyEl = document.getElementById('rates-insight-body');
-  const badgeEl = document.getElementById('rates-stance-badge');
+function renderCbcInsight(d) {
+  const bodyEl = document.getElementById('cbc-insight-body');
+  const badgeEl = document.getElementById('cbc-insight-badge');
+  const topBadge = document.getElementById('cbc-stance-badge');
   if (!bodyEl || !d?.rates) return;
 
   const fed = d.rates.fed;
   const tw = d.rates.taiwan;
   const meetings = fed.meetings || [];
   const peakFed = meetings.reduce((mx, m) => Math.max(mx, m.implied_rate), fed.effr || 0);
-  const yeFed = meetings.length ? meetings[meetings.length - 1].implied_rate : fed.effr;
-  const hikeBps = Math.round((peakFed - (fed.effr || 4.14)) * 100);
   const twYe = tw.meetings_2027?.length ? tw.meetings_2027[tw.meetings_2027.length - 1].expected_rate : tw.current_rate;
   const spreadBps = tw.us_tw_spread ?? 200;
 
+  const stanceText = twYe > tw.current_rate ? '🟡 溫和偏鷹・預防性緊縮' : '🟢 利率見頂・區間觀望';
+  if (topBadge) topBadge.textContent = stanceText;
   if (badgeEl) {
-    if (hikeBps >= 35) {
-      badgeEl.textContent = '🔴 緊縮偏鷹・高利率壓抑估值';
-      badgeEl.className = 'badge-pill';
-    } else if (hikeBps <= -25) {
-      badgeEl.textContent = '🟢 降息寬鬆・有利評價擴張';
-      badgeEl.className = 'badge-pill ok';
-    } else {
-      badgeEl.textContent = '🟡 高原整理・中性觀望';
-      badgeEl.className = 'badge-pill warn';
-    }
+    badgeEl.textContent = spreadBps >= 175 ? '🔴 美台利差高檔・留意匯率與外資' : '🟡 利差溫和・中性觀望';
+    badgeEl.className = spreadBps >= 175 ? 'badge-pill' : 'badge-pill warn';
   }
 
   bodyEl.innerHTML = `
-    <p>1. <strong>Fed 利率路徑定價</strong>：目前目標區間 <strong>${fed.current_range_label}</strong>（EFFR ${fed.effr}%），30 天聯邦基金期貨隱含 2027 年高峰利率約 <strong>${peakFed.toFixed(2)}%</strong>（年底約 ${yeFed.toFixed(2)}%，較目前尚有約 <strong>${hikeBps >= 0 ? '+' : ''}${hikeBps} bps</strong> 緊縮空間），高於 2027 點陣圖中位數 <strong>${fed.dot_plot_2027_median}%</strong>。</p>
-    <p>2. <strong>台灣央行與美台利差</strong>：${tw.last_decision_note || `台灣重貼現率目前為 ${tw.current_rate}%`}；市場預期 2027 年底台灣重貼現率溫和上調至 <strong>${twYe}%</strong>。目前美台利差達 <strong>+${spreadBps} bps</strong>，若 Fed 持續升息幅度大於台灣，利差擴大將使美元偏強、台幣承壓（留意 USD/TWD 33.0 警戒線），容易觸發外資現貨調節與台指期避險空單。</p>
-    <p>3. <strong>對台指期估值與操作節奏的影響</strong>：高利率環境會直接拉高無風險折現率（美債 10Y 殖利率 ≥ 4.8% 壓抑權值科技股本益比），台股上檔評價擴張受限。實戰上應等 <strong>ZQ 期貨停止上修終端利率</strong> 或 <strong>美債 10Y 回落 4.8% 以下</strong>，並配合本戰情室「左側抄底三層 SOP」籌碼洗淨訊號，再分批切入台指期多單。</p>
+    <p>1. <strong>對台指期與權值股的影響</strong>：Fed 2027 隱含高峰利率約 <strong>${peakFed.toFixed(2)}%</strong>，台灣央行亦於 2026/12 預防性升息半碼至 <strong>${tw.current_rate}%</strong>（2027 年底市場預期溫和上探 <strong>${twYe}%</strong>）。高利率墊高折現率，壓抑電子權值股本益比擴張，台指期易呈現箱型震盪；操作上宜等待美債 10Y 回落與外資期貨空單收斂後再分批承接。</p>
+    <p>2. <strong>對房貸與房市的影響</strong>：${tw.last_decision_note || `台灣重貼現率調升至 ${tw.current_rate}%`}。升息半碼約使千萬房貸（30 年期）每月還款增加約 600–650 元，雖央行同步微調第 2 戶房貸成數上限，但房貸地板利率站上高檔區，投資客槓桿成本上升，資金將偏向剛性自住與高股息防禦資產。</p>
+    <p>3. <strong>對台幣匯率與外資籌碼的影響</strong>：目前美台利差維持 <strong>+${spreadBps} bps</strong> 高檔，若 2027 上半年 Fed 升息節奏快於台灣央行，利差擴大將推升美元指數並使台幣承壓（關注 USD/TWD 33.0 關卡），進而誘發外資現貨調節與台指期避險空單；反之若美台利差見頂收斂，將成為外資回補台股的重要催化劑。</p>
   `;
 }
 
@@ -1758,7 +2534,8 @@ function renderAll() {
   if (STATE.page === 'macro') {
     requestAnimationFrame(() => renderMacroChart(RAW_DATA));
   }
-  renderRates(RAW_DATA);
+  renderFedPage(RAW_DATA);
+  renderCbcPage(RAW_DATA);
 }
 
 function roundVal(v, d = 2) {
@@ -2250,6 +3027,18 @@ function bindEvents() {
       STATE.macroRange = b.dataset.mrange;
       syncToolbarUI();
       if (RAW_DATA) renderMacroChart(RAW_DATA);
+    });
+  });
+
+  document.querySelectorAll('#fed-sidebar .fed-nav-item').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      switchFedTab(btn.dataset.fedtab);
+    });
+  });
+
+  document.querySelectorAll('#fed-downloads-grid [data-dl]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      downloadFedCsv(btn.dataset.dl);
     });
   });
 
