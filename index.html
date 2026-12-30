@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Stock Strategy Station｜台股三大法人・期權籌碼・左側抄底戰情室</title>
+  <title>Stock Strategy Station｜台美股量化戰情室・法人籌碼・FedWatch</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
-  <link rel="stylesheet" href="styles.css?v=9" />
+  <link rel="stylesheet" href="styles.css?v=10" />
 </head>
 <body class="scheme-tw">
   <div class="bg-glow"></div>
@@ -16,12 +16,18 @@
   <!-- Top Navigation & Global Controls -->
   <header class="topbar">
     <div class="topbar-inner">
-      <div class="brand">
+      <a href="#home" class="brand" id="brand-home-link" aria-label="回到首頁">
         <div class="brand-logo">S</div>
         <div>
           <h1 class="brand-title">STOCK STRATEGY STATION</h1>
         </div>
-      </div>
+      </a>
+
+      <nav class="primary-nav" id="primary-nav" aria-label="主導覽">
+        <a href="#home" class="primary-pill active" data-market="home">🏠 首頁</a>
+        <a href="#tw" class="primary-pill" data-market="tw"><span class="nav-region-badge">TW</span> 台灣市場</a>
+        <a href="#us" class="primary-pill" data-market="us"><span class="nav-region-badge">US</span> 美國市場</a>
+      </nav>
 
       <div class="topbar-controls">
         <div class="meta-pill" id="data-date-badge">載入中...</div>
@@ -33,19 +39,146 @@
       </div>
     </div>
 
-    <nav class="section-nav" id="page-nav">
-      <a href="#bottom" class="nav-pill active" data-page="bottom">🎯 左側抄底與底部概率</a>
-      <a href="#institutional" class="nav-pill" data-page="institutional">📊 現貨三大法人</a>
-      <a href="#futures" class="nav-pill" data-page="futures">⚡ 期權外資與散戶反向</a>
-      <a href="#macro" class="nav-pill" data-page="macro">🌐 美國總經與風險燈號</a>
-      <a href="#fed" class="nav-pill" data-page="fed">🇺🇸 美國 FedWatch</a>
-      <a href="#cbc" class="nav-pill" data-page="cbc">🇹🇼 台灣央行利率</a>
-    </nav>
+    <div class="sub-nav-wrap" id="sub-nav" hidden>
+      <nav class="section-nav sub-nav-group" data-group="tw" aria-label="台灣市場模組">
+        <a href="#bottom" class="nav-pill" data-page="bottom">🎯 左側抄底與底部概率</a>
+        <a href="#institutional" class="nav-pill" data-page="institutional">📊 現貨三大法人</a>
+        <a href="#futures" class="nav-pill" data-page="futures">⚡ 期權外資與散戶反向</a>
+        <a href="#cbc" class="nav-pill" data-page="cbc">🏦 台灣央行利率</a>
+      </nav>
+      <nav class="section-nav sub-nav-group" data-group="us" aria-label="美國市場模組">
+        <a href="#macro" class="nav-pill" data-page="macro">🌐 美國總經與風險燈號</a>
+        <a href="#fed" class="nav-pill" data-page="fed">🏛️ 美國 FedWatch</a>
+      </nav>
+    </div>
   </header>
 
   <main class="container">
+    <!-- ==================== SECTION 0: BRAND HOMEPAGE ==================== -->
+    <section id="sec-home" class="panel-section page-active" data-page="home">
+      <!-- Hero Brand Section -->
+      <div class="home-hero">
+        <div class="home-hero-glow"></div>
+        <div class="home-hero-inner">
+          <div class="home-eyebrow mono">QUANTITATIVE MARKET INTELLIGENCE · 台美股量化戰情室</div>
+          <h2 class="home-brand-headline">STOCK STRATEGY STATION</h2>
+          <p class="home-tagline">用數據與紀律，穿透市場情緒的台美股量化戰情室</p>
+          <p class="home-philosophy">
+            拒絕追高殺低，整合 22 年台股三大法人現貨、期交所外資空單與散戶反向指標、TradingView 歷史回測左側抄底區間，以及即時 CME FedWatch 聯準會期貨定價，協助投資人看懂資金流向與景氣循環。
+          </p>
+
+          <!-- Live Market Pulse Strip (4 KPIs) -->
+          <div class="home-pulse-grid" id="home-pulse-grid">
+            <div class="pulse-card" data-jump="institutional" title="前往現貨三大法人">
+              <div class="pulse-label">加權指數 (TAIEX)</div>
+              <div class="pulse-val mono" id="pulse-taiex">--</div>
+              <div class="pulse-sub mono" id="pulse-taiex-chg">載入中...</div>
+            </div>
+            <div class="pulse-card" data-jump="futures" title="前往期權外資與散戶反向">
+              <div class="pulse-label">外資期貨淨未平倉</div>
+              <div class="pulse-val mono" id="pulse-tx-net">--</div>
+              <div class="pulse-sub mono" id="pulse-tx-sub">載入中...</div>
+            </div>
+            <div class="pulse-card" data-jump="fed" title="前往美國 FedWatch">
+              <div class="pulse-label" id="pulse-fed-label">Fed 下次會議機率</div>
+              <div class="pulse-val mono" id="pulse-fed-prob">--%</div>
+              <div class="pulse-sub mono" id="pulse-fed-sub">載入中...</div>
+            </div>
+            <div class="pulse-card" data-jump="macro" title="前往美國總經與風險燈號">
+              <div class="pulse-label">VIX 風險燈號</div>
+              <div class="pulse-val mono" id="pulse-vix">--</div>
+              <div class="pulse-sub" id="pulse-vix-sub">載入中...</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Two Large Interactive Portal Cards -->
+      <div class="home-portal-grid">
+        <div class="portal-card portal-tw" data-jump="bottom" role="button" tabindex="0">
+          <div class="portal-head">
+            <span class="portal-region-tag">TW MARKET</span>
+            <span class="portal-arrow">→</span>
+          </div>
+          <h3 class="portal-title">台灣市場戰情室</h3>
+          <p class="portal-desc">
+            聚焦台股左側抄底概率模型、22 年三大法人現貨籌碼、外資大台空單與小台／微台散戶反向指標，以及台灣央行重貼現率路徑。
+          </p>
+          <ul class="portal-module-list">
+            <li>🎯 左側抄底與底部概率（三層 SOP 喚醒訊號）</li>
+            <li>📊 22 年現貨三大法人 × 加權指數互動圖表</li>
+            <li>⚡ 期權外資淨空單 × 散戶多空比反向儀表</li>
+            <li>🏦 台灣央行重貼現率與 2027 理監事會機率</li>
+          </ul>
+          <div class="portal-chips">
+            <button type="button" class="portal-chip" data-jump="institutional">三大法人</button>
+            <button type="button" class="portal-chip" data-jump="futures">期權散戶</button>
+            <button type="button" class="portal-chip" data-jump="cbc">台灣央行</button>
+          </div>
+        </div>
+
+        <div class="portal-card portal-us" data-jump="macro" role="button" tabindex="0">
+          <div class="portal-head">
+            <span class="portal-region-tag us">US MARKET</span>
+            <span class="portal-arrow">→</span>
+          </div>
+          <h3 class="portal-title">美國市場戰情室</h3>
+          <p class="portal-desc">
+            掌握全球資金定價核心：即時追蹤 VIX 恐慌指數、美債殖利率曲線、美元與信用利差風險燈號，以及完整 CME FedWatch 利率觀測站。
+          </p>
+          <ul class="portal-module-list">
+            <li>🌐 美國總經與全球風險燈號（歷史走勢＋警戒線）</li>
+            <li>🏛️ 美國 FedWatch（30D ZQ 期貨即時報價與條件／累計機率）</li>
+            <li>📉 FOMC 官員點陣圖（SEP Dot Plot）與歷次升降息紀錄</li>
+            <li>⬇ 支援一鍵匯出 ZQ 期貨與 FOMC 機率矩陣 CSV</li>
+          </ul>
+          <div class="portal-chips">
+            <button type="button" class="portal-chip" data-jump="macro">總經風險燈號</button>
+            <button type="button" class="portal-chip" data-jump="fed">美國 FedWatch</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3 Core Feature Pillars -->
+      <div class="home-pillars-grid">
+        <div class="pillar-card">
+          <div class="pillar-icon">📊</div>
+          <h4 class="pillar-title">22 年完整法人大數據</h4>
+          <p class="pillar-desc">收錄 2004 年至今 TWSE 三大法人現貨與期交所大台籌碼，支援日／週／月週期切換與 TradingView 風格對數座標縮放。</p>
+        </div>
+        <div class="pillar-card">
+          <div class="pillar-icon">⚡</div>
+          <h4 class="pillar-title">即時零延遲官方串接</h4>
+          <p class="pillar-desc">透過邊緣 API 即時同步證交所、期交所、FRED、Yahoo Finance 與 CME 30 天聯邦基金期貨報價，盤中盤後零時差掌握。</p>
+        </div>
+        <div class="pillar-card">
+          <div class="pillar-icon">🧭</div>
+          <h4 class="pillar-title">左側抄底＋右側順勢雙軌紀律</h4>
+          <p class="pillar-desc">以 26 年台股含稅費回測驗證抄底區間，結合三層 SOP 喚醒訊號與散戶反向溫度計，建立可重複執行的量化交易紀律。</p>
+        </div>
+      </div>
+
+      <!-- Secondary Section: Live Financial News -->
+      <div class="card home-news-card">
+        <div class="home-news-head">
+          <div>
+            <span class="card-label">📰 近期財經新聞時事</span>
+            <span class="card-hint" id="home-news-meta">即時彙整台股與美股總經重點快訊</span>
+          </div>
+          <div class="btn-group" id="news-filter-btns">
+            <button type="button" class="seg-btn active" data-news-cat="all">全部</button>
+            <button type="button" class="seg-btn" data-news-cat="台股">台股</button>
+            <button type="button" class="seg-btn" data-news-cat="美股總經">美股總經</button>
+          </div>
+        </div>
+        <div class="news-list" id="home-news-list">
+          <div class="news-empty">正在載入最新財經新聞...</div>
+        </div>
+      </div>
+    </section>
+
     <!-- ==================== SECTION 1: LEFT-SIDE BOTTOM & DCA ==================== -->
-    <section id="sec-bottom" class="panel-section page-active" data-page="bottom">
+    <section id="sec-bottom" class="panel-section" data-page="bottom">
       <div class="section-head">
         <div>
           <h2 class="section-title">左側抄底與底部概率戰情總覽</h2>
@@ -798,6 +931,6 @@
     <p class="footer-warn">免責聲明：本網站所有數據、指標與歷史回測僅供個人量化研究與紀律檢核，不構成任何投資建議。</p>
   </footer>
 
-  <script src="app.js?v=9"></script>
+  <script src="app.js?v=10"></script>
 </body>
 </html>
