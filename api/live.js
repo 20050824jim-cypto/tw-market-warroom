@@ -188,7 +188,25 @@ function buildMacroPoint(res) {
 const FED_CURRENT_RANGE_BPS = [400, 425];
 const FED_CURRENT_RANGE_LABEL = '4.00% - 4.25%';
 const FED_DEFAULT_EFFR = 4.14;
-const FED_DOT_PLOT_2027_MEDIAN = 4.6;
+const FED_DOT_PLOT_2027_MEDIAN = 4.625;
+
+// All 13 CME 30-Day Fed Fund Futures contracts (Dec 2026 - Dec 2027)
+const ZQ_CONTRACTS = [
+  { code: 'ZQZ6', symbol: 'ZQZ26.CBT', fallbackPrice: 95.935 },
+  { code: 'ZQF7', symbol: 'ZQF27.CBT', fallbackPrice: 95.835 },
+  { code: 'ZQG7', symbol: 'ZQG27.CBT', fallbackPrice: 95.650 },
+  { code: 'ZQH7', symbol: 'ZQH27.CBT', fallbackPrice: 95.555 },
+  { code: 'ZQJ7', symbol: 'ZQJ27.CBT', fallbackPrice: 95.450 },
+  { code: 'ZQK7', symbol: 'ZQK27.CBT', fallbackPrice: 95.375 },
+  { code: 'ZQM7', symbol: 'ZQM27.CBT', fallbackPrice: 95.305 },
+  { code: 'ZQN7', symbol: 'ZQN27.CBT', fallbackPrice: 95.275 },
+  { code: 'ZQQ7', symbol: 'ZQQ27.CBT', fallbackPrice: 95.245 },
+  { code: 'ZQU7', symbol: 'ZQU27.CBT', fallbackPrice: 95.245 },
+  { code: 'ZQV7', symbol: 'ZQV27.CBT', fallbackPrice: 95.245 },
+  { code: 'ZQX7', symbol: 'ZQX27.CBT', fallbackPrice: 95.270 },
+  { code: 'ZQZ7', symbol: 'ZQZ27.CBT', fallbackPrice: 95.295 },
+];
+const ZQ_SYMBOLS = ZQ_CONTRACTS.map((c) => c.symbol);
 
 const FOMC_2027_MEETINGS = [
   { date: '2027-01-27', label: '2027/01 (1/27)', mode: 'clean', sym: 'ZQG27.CBT', fallbackRate: 4.350 },
@@ -199,7 +217,6 @@ const FOMC_2027_MEETINGS = [
   { date: '2027-09-15', label: '2027/09 (9/15)', mode: 'clean', sym: 'ZQV27.CBT', fallbackRate: 4.755 },
   { date: '2027-11-17', label: '2027/11 (11/17)', mode: 'clean', sym: 'ZQZ27.CBT', fallbackRate: 4.705 },
 ];
-const ZQ_SYMBOLS = ['ZQG27.CBT', 'ZQH27.CBT', 'ZQK27.CBT', 'ZQM27.CBT', 'ZQQ27.CBT', 'ZQV27.CBT', 'ZQZ27.CBT'];
 
 function calcMeetingImpliedFromZq(m, zqMap, offsetFromEnd = 0) {
   const getRate = (sym) => {
@@ -217,40 +234,11 @@ function calcMeetingImpliedFromZq(m, zqMap, offsetFromEnd = 0) {
   return (rCurr * m.daysInMonth - rPrev * m.meetingDay) / (m.daysInMonth - m.meetingDay);
 }
 
-function buildRatesPatch(zqResults) {
-  const zqMap = new Map();
-  ZQ_SYMBOLS.forEach((sym, i) => {
-    const r = zqResults[i];
-    if (r?.status === 'fulfilled' && Array.isArray(r.value) && r.value.length > 0) {
-      zqMap.set(sym, r.value);
-    }
-  });
-  if (zqMap.size === 0) return null;
-
-  const baseLow = FED_CURRENT_RANGE_BPS[0];
-  let liveCount = 0;
-
-  const rawMeetings = FOMC_2027_MEETINGS.map((m) => {
-    const liveRate = calcMeetingImpliedFromZq(m, zqMap, 0);
-    if (liveRate !== null) liveCount++;
-    const implied = liveRate !== null ? liveRate : m.fallbackRate;
-    const rate1d = calcMeetingImpliedFromZq(m, zqMap, 1);
-    const rate1w = calcMeetingImpliedFromZq(m, zqMap, 5);
-    return {
-      date: m.date,
-      label: m.label,
-      implied_rate: round(implied, 3),
-      change_1d: liveRate !== null && rate1d !== null ? round((liveRate - rate1d) * 100, 1) : 0,
-      change_1w: liveRate !== null && rate1w !== null ? round((liveRate - rate1w) * 100, 1) : 0,
-    };
-  });
-
+function convolveMeetingDists(ratesArr, baseEffr) {
   let dist = new Map([[0, 1.0]]);
-  let prevRate = FED_DEFAULT_EFFR;
-  const allSteps = new Set([0, 1, 2, 3, 4]);
-
-  const meetingDists = rawMeetings.map((m) => {
-    const steps = (m.implied_rate - prevRate) / 0.25;
+  let prevRate = baseEffr;
+  return ratesArr.map((rate) => {
+    const steps = (rate - prevRate) / 0.25;
     const loStep = Math.floor(steps);
     const hiStep = loStep + 1;
     const pHi = Math.max(0, Math.min(1, steps - loStep));
@@ -263,49 +251,163 @@ function buildRatesPatch(zqResults) {
       if (pHi > 1e-6) nextDist.set(k + hiStep, (nextDist.get(k + hiStep) || 0) + p * pHi);
     }
     dist = nextDist;
-    prevRate = m.implied_rate;
-    for (const [k, p] of dist.entries()) {
-      if (p >= 0.001) allSteps.add(k);
-    }
+    prevRate = rate;
     return new Map(dist);
   });
+}
 
+function directAggregatedDists(ratesArr, baseEffr) {
+  return ratesArr.map((rate) => {
+    const steps = (rate - baseEffr) / 0.25;
+    const loStep = Math.floor(steps);
+    const hiStep = loStep + 1;
+    const pHi = Math.max(0, Math.min(1, steps - loStep));
+    const pLo = 1 - pHi;
+    const d = new Map();
+    if (pLo > 1e-6) d.set(loStep, pLo);
+    if (pHi > 1e-6) d.set(hiStep, pHi);
+    return d;
+  });
+}
+
+function distMapToProbs(d, sortedSteps, buckets) {
+  const probs = {};
+  let sum = 0;
+  let maxKey = buckets[0];
+  let maxVal = -1;
+  for (let i = 0; i < sortedSteps.length; i++) {
+    const k = sortedSteps[i];
+    const bLabel = buckets[i];
+    const pct = round((d.get(k) || 0) * 100, 1);
+    probs[bLabel] = pct;
+    sum += pct;
+    if (pct > maxVal) {
+      maxVal = pct;
+      maxKey = bLabel;
+    }
+  }
+  const drift = round(100 - sum, 1);
+  if (drift !== 0 && maxKey) {
+    probs[maxKey] = round(Math.max(0, probs[maxKey] + drift), 1);
+  }
+  return probs;
+}
+
+function buildRatesPatch(zqResults) {
+  const zqMap = new Map();
+  ZQ_SYMBOLS.forEach((sym, i) => {
+    const r = zqResults[i];
+    if (r?.status === 'fulfilled' && Array.isArray(r.value) && r.value.length > 0) {
+      zqMap.set(sym, r.value);
+    }
+  });
+  if (zqMap.size === 0) return null;
+
+  const baseLow = FED_CURRENT_RANGE_BPS[0];
+  const baseEffr = FED_DEFAULT_EFFR;
+  let liveCount = 0;
+
+  const zq_quotes = ZQ_CONTRACTS.map((c) => {
+    const rows = zqMap.get(c.symbol);
+    const last = rows && rows.length > 0 ? rows[rows.length - 1] : null;
+    const price = last ? round(last.close, 4) : round(c.fallbackPrice, 4);
+    return {
+      code: c.code,
+      symbol: c.symbol,
+      price,
+      implied_rate: round(100 - price, 3),
+    };
+  });
+
+  const rawMeetings = FOMC_2027_MEETINGS.map((m) => {
+    const liveRate = calcMeetingImpliedFromZq(m, zqMap, 0);
+    if (liveRate !== null) liveCount++;
+    const implied = liveRate !== null ? liveRate : m.fallbackRate;
+    const rate1d = calcMeetingImpliedFromZq(m, zqMap, 1);
+    const rate1w = calcMeetingImpliedFromZq(m, zqMap, 5);
+    const implied1d = rate1d !== null ? rate1d : implied;
+    const implied1w = rate1w !== null ? rate1w : implied;
+    return {
+      date: m.date,
+      label: m.label,
+      implied_rate: round(implied, 3),
+      implied_rate_1d: round(implied1d, 3),
+      implied_rate_1w: round(implied1w, 3),
+      change_1d: liveRate !== null && rate1d !== null ? round((liveRate - rate1d) * 100, 1) : 0,
+      change_1w: liveRate !== null && rate1w !== null ? round((liveRate - rate1w) * 100, 1) : 0,
+    };
+  });
+
+  const ratesNow = rawMeetings.map((m) => m.implied_rate);
+  const rates1d = rawMeetings.map((m) => m.implied_rate_1d);
+  const rates1w = rawMeetings.map((m) => m.implied_rate_1w);
+
+  const condNow = convolveMeetingDists(ratesNow, baseEffr);
+  const cond1d = convolveMeetingDists(rates1d, baseEffr);
+  const cond1w = convolveMeetingDists(rates1w, baseEffr);
+
+  const aggNow = directAggregatedDists(ratesNow, baseEffr);
+  const agg1d = directAggregatedDists(rates1d, baseEffr);
+  const agg1w = directAggregatedDists(rates1w, baseEffr);
+
+  const allSteps = new Set([0, 1, 2, 3, 4]);
+  for (const distList of [condNow, cond1d, cond1w, aggNow, agg1d, agg1w]) {
+    for (const d of distList) {
+      for (const [k, p] of d.entries()) {
+        if (p >= 0.001) allSteps.add(k);
+      }
+    }
+  }
   const sortedSteps = Array.from(allSteps).sort((a, b) => a - b);
   const buckets = sortedSteps.map((k) => `${baseLow + k * 25}-${baseLow + (k + 1) * 25}`);
 
-  const meetings = rawMeetings.map((m, idx) => {
-    const d = meetingDists[idx];
-    const probs = {};
-    let sum = 0;
-    let maxKey = buckets[0];
-    let maxVal = -1;
-    for (let i = 0; i < sortedSteps.length; i++) {
-      const k = sortedSteps[i];
-      const bLabel = buckets[i];
-      const pct = round((d.get(k) || 0) * 100, 1);
-      probs[bLabel] = pct;
-      sum += pct;
-      if (pct > maxVal) {
-        maxVal = pct;
-        maxKey = bLabel;
-      }
-    }
-    const drift = round(100 - sum, 1);
-    if (drift !== 0 && maxKey) {
-      probs[maxKey] = round(Math.max(0, probs[maxKey] + drift), 1);
-    }
-    return { ...m, probs };
+  const meetings = rawMeetings.map((m, idx) => ({
+    date: m.date,
+    label: m.label,
+    implied_rate: m.implied_rate,
+    change_1d: m.change_1d,
+    change_1w: m.change_1w,
+    probs: distMapToProbs(condNow[idx], sortedSteps, buckets),
+    probs_1d_ago: distMapToProbs(cond1d[idx], sortedSteps, buckets),
+    probs_1w_ago: distMapToProbs(cond1w[idx], sortedSteps, buckets),
+  }));
+
+  const aggregated_meetings = rawMeetings.map((m, idx) => ({
+    date: m.date,
+    label: m.label,
+    implied_rate: m.implied_rate,
+    change_1d: m.change_1d,
+    change_1w: m.change_1w,
+    probs: distMapToProbs(aggNow[idx], sortedSteps, buckets),
+    probs_1d_ago: distMapToProbs(agg1d[idx], sortedSteps, buckets),
+    probs_1w_ago: distMapToProbs(agg1w[idx], sortedSteps, buckets),
+  }));
+
+  const zqgRows = zqMap.get('ZQG27.CBT') || [];
+  const historical_implied = zqgRows.slice(-30).map((r) => {
+    const price = round(r.close, 4);
+    const implied_rate = round(100 - r.close, 3);
+    const hike_prob_pct = round(Math.max(0, Math.min(100, ((implied_rate - baseEffr) / 0.25) * 100)), 1);
+    return {
+      date: r.date,
+      price,
+      implied_rate,
+      hike_prob_pct,
+    };
   });
 
   return {
     fed: {
       current_range_bps: FED_CURRENT_RANGE_BPS,
       current_range_label: FED_CURRENT_RANGE_LABEL,
-      effr: FED_DEFAULT_EFFR,
+      effr: baseEffr,
       next_meeting_date: FOMC_2027_MEETINGS[0].date,
       dot_plot_2027_median: FED_DOT_PLOT_2027_MEDIAN,
       buckets,
+      zq_quotes,
       meetings,
+      aggregated_meetings,
+      historical_implied,
       source: liveCount === FOMC_2027_MEETINGS.length ? 'yahoo_zq_futures_live' : 'yahoo_zq_futures_partial',
     },
   };
@@ -330,7 +432,7 @@ export default async function handler(req, res) {
   const endIso = getTaipeiDateStr(0);
 
   const bfiPromises = weekdays.map((d) => fetchTwseBfiDay(d));
-  const zqPromises = ZQ_SYMBOLS.map((sym) => fetchYahooSeries(sym, '10d', '1d'));
+  const zqPromises = ZQ_SYMBOLS.map((sym) => fetchYahooSeries(sym, '2mo', '1d'));
 
   const [
     twiiRes,
