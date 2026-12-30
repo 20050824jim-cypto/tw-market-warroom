@@ -184,6 +184,133 @@ function buildMacroPoint(res) {
   };
 }
 
+// CME FedWatch live ZQ futures configuration (2027 FOMC decision dates)
+const FED_CURRENT_RANGE_BPS = [400, 425];
+const FED_CURRENT_RANGE_LABEL = '4.00% - 4.25%';
+const FED_DEFAULT_EFFR = 4.14;
+const FED_DOT_PLOT_2027_MEDIAN = 4.6;
+
+const FOMC_2027_MEETINGS = [
+  { date: '2027-01-27', label: '2027/01 (1/27)', mode: 'clean', sym: 'ZQG27.CBT', fallbackRate: 4.350 },
+  { date: '2027-03-17', label: '2027/03 (3/17)', mode: 'split', sym: 'ZQH27.CBT', prevSym: 'ZQG27.CBT', daysInMonth: 31, meetingDay: 17, fallbackRate: 4.549 },
+  { date: '2027-04-28', label: '2027/04 (4/28)', mode: 'clean', sym: 'ZQK27.CBT', fallbackRate: 4.625 },
+  { date: '2027-06-09', label: '2027/06 (6/9)',  mode: 'split', sym: 'ZQM27.CBT', prevSym: 'ZQK27.CBT', daysInMonth: 30, meetingDay: 9,  fallbackRate: 4.725 },
+  { date: '2027-07-28', label: '2027/07 (7/28)', mode: 'clean', sym: 'ZQQ27.CBT', fallbackRate: 4.755 },
+  { date: '2027-09-15', label: '2027/09 (9/15)', mode: 'clean', sym: 'ZQV27.CBT', fallbackRate: 4.755 },
+  { date: '2027-11-17', label: '2027/11 (11/17)', mode: 'clean', sym: 'ZQZ27.CBT', fallbackRate: 4.705 },
+];
+const ZQ_SYMBOLS = ['ZQG27.CBT', 'ZQH27.CBT', 'ZQK27.CBT', 'ZQM27.CBT', 'ZQQ27.CBT', 'ZQV27.CBT', 'ZQZ27.CBT'];
+
+function calcMeetingImpliedFromZq(m, zqMap, offsetFromEnd = 0) {
+  const getRate = (sym) => {
+    const arr = zqMap.get(sym);
+    if (!arr || arr.length === 0) return null;
+    const idx = arr.length - 1 - offsetFromEnd;
+    if (idx < 0) return null;
+    return 100 - arr[idx].close;
+  };
+  const rCurr = getRate(m.sym);
+  if (rCurr === null) return null;
+  if (m.mode === 'clean') return rCurr;
+  const rPrev = getRate(m.prevSym);
+  if (rPrev === null) return rCurr;
+  return (rCurr * m.daysInMonth - rPrev * m.meetingDay) / (m.daysInMonth - m.meetingDay);
+}
+
+function buildRatesPatch(zqResults) {
+  const zqMap = new Map();
+  ZQ_SYMBOLS.forEach((sym, i) => {
+    const r = zqResults[i];
+    if (r?.status === 'fulfilled' && Array.isArray(r.value) && r.value.length > 0) {
+      zqMap.set(sym, r.value);
+    }
+  });
+  if (zqMap.size === 0) return null;
+
+  const baseLow = FED_CURRENT_RANGE_BPS[0];
+  let liveCount = 0;
+
+  const rawMeetings = FOMC_2027_MEETINGS.map((m) => {
+    const liveRate = calcMeetingImpliedFromZq(m, zqMap, 0);
+    if (liveRate !== null) liveCount++;
+    const implied = liveRate !== null ? liveRate : m.fallbackRate;
+    const rate1d = calcMeetingImpliedFromZq(m, zqMap, 1);
+    const rate1w = calcMeetingImpliedFromZq(m, zqMap, 5);
+    return {
+      date: m.date,
+      label: m.label,
+      implied_rate: round(implied, 3),
+      change_1d: liveRate !== null && rate1d !== null ? round((liveRate - rate1d) * 100, 1) : 0,
+      change_1w: liveRate !== null && rate1w !== null ? round((liveRate - rate1w) * 100, 1) : 0,
+    };
+  });
+
+  let dist = new Map([[0, 1.0]]);
+  let prevRate = FED_DEFAULT_EFFR;
+  const allSteps = new Set([0, 1, 2, 3, 4]);
+
+  const meetingDists = rawMeetings.map((m) => {
+    const steps = (m.implied_rate - prevRate) / 0.25;
+    const loStep = Math.floor(steps);
+    const hiStep = loStep + 1;
+    const pHi = Math.max(0, Math.min(1, steps - loStep));
+    const pLo = 1 - pHi;
+
+    const nextDist = new Map();
+    for (const [k, p] of dist.entries()) {
+      if (p <= 1e-6) continue;
+      if (pLo > 1e-6) nextDist.set(k + loStep, (nextDist.get(k + loStep) || 0) + p * pLo);
+      if (pHi > 1e-6) nextDist.set(k + hiStep, (nextDist.get(k + hiStep) || 0) + p * pHi);
+    }
+    dist = nextDist;
+    prevRate = m.implied_rate;
+    for (const [k, p] of dist.entries()) {
+      if (p >= 0.001) allSteps.add(k);
+    }
+    return new Map(dist);
+  });
+
+  const sortedSteps = Array.from(allSteps).sort((a, b) => a - b);
+  const buckets = sortedSteps.map((k) => `${baseLow + k * 25}-${baseLow + (k + 1) * 25}`);
+
+  const meetings = rawMeetings.map((m, idx) => {
+    const d = meetingDists[idx];
+    const probs = {};
+    let sum = 0;
+    let maxKey = buckets[0];
+    let maxVal = -1;
+    for (let i = 0; i < sortedSteps.length; i++) {
+      const k = sortedSteps[i];
+      const bLabel = buckets[i];
+      const pct = round((d.get(k) || 0) * 100, 1);
+      probs[bLabel] = pct;
+      sum += pct;
+      if (pct > maxVal) {
+        maxVal = pct;
+        maxKey = bLabel;
+      }
+    }
+    const drift = round(100 - sum, 1);
+    if (drift !== 0 && maxKey) {
+      probs[maxKey] = round(Math.max(0, probs[maxKey] + drift), 1);
+    }
+    return { ...m, probs };
+  });
+
+  return {
+    fed: {
+      current_range_bps: FED_CURRENT_RANGE_BPS,
+      current_range_label: FED_CURRENT_RANGE_LABEL,
+      effr: FED_DEFAULT_EFFR,
+      next_meeting_date: FOMC_2027_MEETINGS[0].date,
+      dot_plot_2027_median: FED_DOT_PLOT_2027_MEDIAN,
+      buckets,
+      meetings,
+      source: liveCount === FOMC_2027_MEETINGS.length ? 'yahoo_zq_futures_live' : 'yahoo_zq_futures_partial',
+    },
+  };
+}
+
 function isFreshRequest(req) {
   if (req?.query?.fresh === '1') return true;
   if (typeof req?.url === 'string' && req.url.includes('?')) {
@@ -203,6 +330,7 @@ export default async function handler(req, res) {
   const endIso = getTaipeiDateStr(0);
 
   const bfiPromises = weekdays.map((d) => fetchTwseBfiDay(d));
+  const zqPromises = ZQ_SYMBOLS.map((sym) => fetchYahooSeries(sym, '10d', '1d'));
 
   const [
     twiiRes,
@@ -220,7 +348,7 @@ export default async function handler(req, res) {
     soxRes,
     tsmRes,
     goldRes,
-    ...bfiResults
+    ...restResults
   ] = await Promise.allSettled([
     fetchYahooSeries('^TWII', '1mo', '1d', true),
     fetchJSON(
@@ -253,7 +381,11 @@ export default async function handler(req, res) {
     fetchYahooSeries('TSM', '5d', '1d'),
     fetchYahooSeries('GC=F', '5d', '1d'),
     ...bfiPromises,
+    ...zqPromises,
   ]);
+
+  const bfiResults = restResults.slice(0, bfiPromises.length);
+  const zqResults = restResults.slice(bfiPromises.length);
 
   // 1. Build TAIEX price map & technicals_patch
   const taiexMap = new Map();
@@ -404,7 +536,10 @@ export default async function handler(req, res) {
     gold: buildMacroPoint(goldRes),
   };
 
-  // 5. Headers & JSON response
+  // 5. Build rates_patch (live CME FedWatch from ZQ futures)
+  const rates_patch = buildRatesPatch(zqResults);
+
+  // 6. Headers & JSON response
   const cacheControl = isFreshRequest(req)
     ? 'no-store'
     : 'public, s-maxage=300, stale-while-revalidate=600';
@@ -418,5 +553,6 @@ export default async function handler(req, res) {
     futures_chips,
     technicals_patch,
     macro_patch,
+    rates_patch,
   });
 }
