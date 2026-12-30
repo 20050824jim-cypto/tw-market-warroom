@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
-  <link rel="stylesheet" href="styles.css?v=7" />
+  <link rel="stylesheet" href="styles.css?v=8" />
 </head>
 <body class="scheme-tw">
   <div class="bg-glow"></div>
@@ -38,7 +38,8 @@
       <a href="#institutional" class="nav-pill" data-page="institutional">📊 現貨三大法人</a>
       <a href="#futures" class="nav-pill" data-page="futures">⚡ 期權外資與散戶反向</a>
       <a href="#macro" class="nav-pill" data-page="macro">🌐 美國總經與風險燈號</a>
-      <a href="#rates" class="nav-pill" data-page="rates">🏦 美台央行升降息機率</a>
+      <a href="#fed" class="nav-pill" data-page="fed">🇺🇸 美國 FedWatch</a>
+      <a href="#cbc" class="nav-pill" data-page="cbc">🇹🇼 台灣央行利率</a>
     </nav>
   </header>
 
@@ -373,101 +374,391 @@
       <div class="macro-grid" id="macro-grid"></div>
     </section>
 
-    <!-- ==================== SECTION 5: US FEDWATCH & TAIWAN CBC RATES ==================== -->
-    <section id="sec-rates" class="panel-section" data-page="rates">
+    <!-- ==================== SECTION 5: US FEDWATCH ==================== -->
+    <section id="sec-fed" class="panel-section" data-page="fed">
       <div class="section-head">
         <div>
-          <h2 class="section-title">美台央行升降息機率（CME FedWatch × 台灣央行 CBC）</h2>
-          <p class="section-desc">即時追蹤 30 天聯邦基金利率期貨（ZQ）隱含升降息機率與台灣央行 2027 理監事會利率路徑</p>
+          <h2 class="section-title">美國 FedWatch 利率觀測站（CME FedWatch）</h2>
+          <p class="section-desc">即時追蹤 30 天聯邦基金利率期貨（ZQ）隱含目標利率機率、歷史走勢、歷次升降息與 FOMC 點陣圖</p>
         </div>
-        <div class="badge-gold" id="rates-source-badge">載入中...</div>
+        <div class="badge-gold" id="fed-source-badge">載入中...</div>
+      </div>
+
+      <!-- Top Horizontal FED FUND FUTURES Ticker Strip -->
+      <div class="zq-ticker-bar">
+        <div class="zq-ticker-brand">
+          <span class="zq-ticker-title">FED FUND FUTURES</span>
+          <span class="zq-ticker-sub">30D ZQ 即時報價</span>
+        </div>
+        <div class="zq-ticker-scroll" id="fed-zq-strip"></div>
+      </div>
+
+      <!-- 2-Column CME FedWatch Layout -->
+      <div class="fedwatch-layout">
+        <!-- Left Sidebar -->
+        <aside class="fed-sidebar" id="fed-sidebar" aria-label="FedWatch 導覽選單">
+          <div class="fed-nav-group">
+            <div class="fed-nav-heading">目標利率 (Target Rate)</div>
+            <button class="fed-nav-item active" data-fedtab="current">目前機率 <span class="fed-nav-en">Current</span></button>
+            <button class="fed-nav-item" data-fedtab="compare">前後期比較 <span class="fed-nav-en">Compare</span></button>
+            <button class="fed-nav-item" data-fedtab="probabilities">條件機率表 <span class="fed-nav-en">Probabilities</span></button>
+            <button class="fed-nav-item" data-fedtab="aggregated">累計機率表 <span class="fed-nav-en">Aggregated</span></button>
+          </div>
+
+          <div class="fed-nav-group">
+            <div class="fed-nav-heading">歷史與下載 (Historical)</div>
+            <button class="fed-nav-item" data-fedtab="historical">歷史機率走勢 <span class="fed-nav-en">Historical</span></button>
+            <button class="fed-nav-item" data-fedtab="downloads">下載報表 <span class="fed-nav-en">Downloads</span></button>
+            <button class="fed-nav-item" data-fedtab="prior_hikes">歷次升降息 <span class="fed-nav-en">Prior Hikes</span></button>
+          </div>
+
+          <div class="fed-nav-group">
+            <div class="fed-nav-heading">點陣圖 (Dot Plot)</div>
+            <button class="fed-nav-item" data-fedtab="dot_chart">點陣圖表 <span class="fed-nav-en">Chart</span></button>
+            <button class="fed-nav-item" data-fedtab="dot_table">點陣統計表 <span class="fed-nav-en">Table</span></button>
+          </div>
+
+          <div class="fed-nav-group">
+            <div class="fed-nav-heading">CME 工具外連 (Tools)</div>
+            <a class="fed-nav-ext" href="https://www.cmegroup.com/market-data/cme-group-benchmark-administration/cme-group-volatility-indexes.html" target="_blank" rel="noopener noreferrer">
+              <span>CVOL 波動率</span><span class="ext-arrow">↗</span>
+            </a>
+            <a class="fed-nav-ext" href="https://www.cmegroup.com/markets/interest-rates/cme-sofrwatch-tool.html" target="_blank" rel="noopener noreferrer">
+              <span>SOFR Watch</span><span class="ext-arrow">↗</span>
+            </a>
+            <a class="fed-nav-ext" href="https://www.cmegroup.com/markets/interest-rates/cme-estrwatch-tool.html" target="_blank" rel="noopener noreferrer">
+              <span>ESTR Watch</span><span class="ext-arrow">↗</span>
+            </a>
+          </div>
+        </aside>
+
+        <!-- Right Main Stage -->
+        <div class="fed-stage">
+          <!-- Compact Fed KPI Bar -->
+          <div class="fed-kpi-strip">
+            <div class="card fed-kpi-item">
+              <div class="rates-kpi-label">Fed 目前目標利率</div>
+              <div class="fed-kpi-val mono" id="kpi-fed-range">--</div>
+              <div class="rates-kpi-sub mono" id="kpi-fed-effr">EFFR --</div>
+            </div>
+            <div class="card fed-kpi-item">
+              <div class="rates-kpi-label">下次 FOMC 會議倒數</div>
+              <div class="fed-kpi-val mono" id="kpi-fomc-countdown">-- 天</div>
+              <div class="rates-kpi-sub mono" id="kpi-fomc-next-date">會議日期：--</div>
+            </div>
+            <div class="card fed-kpi-item">
+              <div class="rates-kpi-label">2027 點陣圖中位數</div>
+              <div class="fed-kpi-val mono" id="kpi-fed-dot-median">--%</div>
+              <div class="rates-kpi-sub" id="kpi-fed-dot-sub">2026/12 SEP 19 位官員</div>
+            </div>
+            <div class="card fed-kpi-item">
+              <div class="rates-kpi-label">2027 年底市場隱含利率</div>
+              <div class="fed-kpi-val mono" id="kpi-fed-ye-implied">--%</div>
+              <div class="rates-kpi-sub mono" id="kpi-fed-ye-diff">較目前 -- bps</div>
+            </div>
+          </div>
+
+          <!-- Meeting Selector Bar (shown on Current & Compare tabs) -->
+          <div class="card fed-meeting-bar" id="fed-meeting-bar">
+            <div class="fed-meeting-bar-head">
+              <span class="card-label">選擇 2027 FOMC 利率決策會議</span>
+              <div class="fedwatch-summary-pills mono" id="fedwatch-summary-pills"></div>
+            </div>
+            <div class="meeting-pills" id="fomc-meeting-pills"></div>
+          </div>
+
+          <!-- View 1: Current -->
+          <div class="fed-view active" data-fedview="current">
+            <div class="card">
+              <div class="card-title-row">
+                <div>
+                  <span class="card-label">目前目標利率機率分佈（Current Target Rate Probabilities）</span>
+                  <div class="card-hint" id="fedwatch-meeting-meta">載入中...</div>
+                </div>
+                <span class="card-hint">金色＝主流共識 ｜ 青色＝現行區間</span>
+              </div>
+              <div class="fedwatch-chart-stage">
+                <div id="fed-current-chart"></div>
+              </div>
+              <div class="table-scroll fed-mini-table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>目標區間 (bps)</th>
+                      <th>利率範圍</th>
+                      <th>目前機率</th>
+                      <th>1 日前</th>
+                      <th>1 週前</th>
+                      <th>1 日變動</th>
+                      <th>1 週變動</th>
+                    </tr>
+                  </thead>
+                  <tbody id="fed-current-table-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- View 2: Compare -->
+          <div class="fed-view" data-fedview="compare">
+            <div class="card">
+              <div class="card-title-row">
+                <div>
+                  <span class="card-label">前後期機率比較（Current vs 1 Day Ago vs 1 Week Ago）</span>
+                  <div class="card-hint" id="fed-compare-meta">比較市場最新定價與前 1 日、前 1 週的預期變化</div>
+                </div>
+              </div>
+              <div class="fedwatch-chart-stage">
+                <div id="fed-compare-chart"></div>
+              </div>
+              <div class="table-scroll fed-mini-table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>目標區間 (bps)</th>
+                      <th>目前機率</th>
+                      <th>1 日前機率</th>
+                      <th>1 日差值</th>
+                      <th>1 週前機率</th>
+                      <th>1 週差值</th>
+                    </tr>
+                  </thead>
+                  <tbody id="fed-compare-table-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- View 3: Conditional Probabilities Matrix -->
+          <div class="fed-view" data-fedview="probabilities">
+            <div class="card table-card">
+              <div class="card-title-row">
+                <div>
+                  <span class="card-label">條件機率表（Conditional Meeting Probabilities Matrix）</span>
+                  <div class="card-hint">以二項式樹狀模型逐場遞推各會議目標利率條件機率（單位：%｜點擊任一列可檢視單場細節）</div>
+                </div>
+              </div>
+              <div class="table-scroll">
+                <table class="data-table rates-matrix-table">
+                  <thead id="fed-prob-matrix-head"></thead>
+                  <tbody id="fed-prob-matrix-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- View 4: Aggregated Probabilities Matrix -->
+          <div class="fed-view" data-fedview="aggregated">
+            <div class="card table-card">
+              <div class="card-title-row">
+                <div>
+                  <span class="card-label">累計機率表（Aggregated Target Rate Probabilities）</span>
+                  <div class="card-hint">對應官方 CME FedWatch Aggregated：依各會議隱含利率與現行 EFFR 直接線性拆解相鄰 25 bps 區間機率</div>
+                </div>
+              </div>
+              <div class="table-scroll">
+                <table class="data-table rates-matrix-table">
+                  <thead id="fed-agg-matrix-head"></thead>
+                  <tbody id="fed-agg-matrix-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- View 5: Historical Implied Probability -->
+          <div class="fed-view" data-fedview="historical">
+            <div class="card">
+              <div class="card-title-row">
+                <div>
+                  <span class="card-label">近 30 日歷史隱含機率走勢（Historical Implied Probabilities — ZQG27）</span>
+                  <div class="card-hint">追蹤 2027 年 1 月 FOMC 會議（ZQG7 合約）過去 30 個交易日升息 1 碼機率與隱含利率變化</div>
+                </div>
+                <span class="fw-pill gold mono" id="fed-hist-latest-pill">--</span>
+              </div>
+              <div class="fedwatch-chart-stage">
+                <div id="fed-historical-chart"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- View 6: Downloads -->
+          <div class="fed-view" data-fedview="downloads">
+            <div class="card">
+              <div class="card-title-row">
+                <div>
+                  <span class="card-label">下載 FedWatch 數據報表（Client-Side CSV Downloads）</span>
+                  <div class="card-hint">即時由瀏覽器匯出 UTF-8 CSV 檔案，可直接於 Excel / Python / Google Sheets 開啟分析</div>
+                </div>
+              </div>
+              <div class="fed-downloads-grid" id="fed-downloads-grid">
+                <div class="download-card">
+                  <div class="dl-title">📊 30 天聯邦基金期貨報價（ZQ Futures）</div>
+                  <div class="dl-desc">包含全部 13 個即時合約（ZQZ6～ZQZ7）之合約代碼、期貨報價與隱含利率。</div>
+                  <button class="ctrl-btn dl-btn" data-dl="zq">⬇ 下載 ZQ 期貨報價 (.csv)</button>
+                </div>
+                <div class="download-card">
+                  <div class="dl-title">📅 FOMC 條件機率矩陣（Conditional）</div>
+                  <div class="dl-desc">2027 全年 7 場 FOMC 會議之二項式樹狀條件機率、隱含利率與 1D/1W 變動。</div>
+                  <button class="ctrl-btn dl-btn" data-dl="conditional">⬇ 下載條件機率表 (.csv)</button>
+                </div>
+                <div class="download-card">
+                  <div class="dl-title">📈 FOMC 累計機率矩陣（Aggregated）</div>
+                  <div class="dl-desc">對應 CME FedWatch Aggregated 之 7 場會議直接線性拆解目標利率機率。</div>
+                  <button class="ctrl-btn dl-btn" data-dl="aggregated">⬇ 下載累計機率表 (.csv)</button>
+                </div>
+                <div class="download-card">
+                  <div class="dl-title">🕒 近 30 日歷史隱含走勢（Historical）</div>
+                  <div class="dl-desc">ZQG27 近 30 個交易日每日收盤價、隱含利率與 1 月會議升息 1 碼機率。</div>
+                  <button class="ctrl-btn dl-btn" data-dl="historical">⬇ 下載歷史走勢 (.csv)</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- View 7: Prior Hikes -->
+          <div class="fed-view" data-fedview="prior_hikes">
+            <div class="card">
+              <div class="card-title-row">
+                <div>
+                  <span class="card-label">聯準會歷次升降息紀錄（2022–2026 FOMC Prior Hikes &amp; Cuts）</span>
+                  <div class="card-hint">完整呈現 2022 年啟動升息循環以來的目標利率中位走勢與每次決議變動幅度</div>
+                </div>
+              </div>
+              <div class="fedwatch-chart-stage">
+                <div id="fed-prior-chart"></div>
+              </div>
+              <div class="table-scroll fed-mini-table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>FOMC 決議日期</th>
+                      <th>利率變動</th>
+                      <th>變動幅度 (bps)</th>
+                      <th>目標利率區間</th>
+                      <th>中位利率</th>
+                    </tr>
+                  </thead>
+                  <tbody id="fed-prior-table-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- View 8: Dot Plot Chart -->
+          <div class="fed-view" data-fedview="dot_chart">
+            <div class="card">
+              <div class="card-title-row">
+                <div>
+                  <span class="card-label">FOMC 利率點陣圖（SEP Dot Plot）</span>
+                  <div class="card-hint" id="fed-dot-chart-meta">每一圓點代表 1 位聯準會官員（共 19 位）對各年底目標利率的預測，金線為中位數</div>
+                </div>
+                <span class="fw-pill gold mono" id="fed-dot-asof-pill">--</span>
+              </div>
+              <div class="fedwatch-chart-stage dot-chart-stage">
+                <div id="fed-dot-chart"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- View 9: Dot Plot Table -->
+          <div class="fed-view" data-fedview="dot_table">
+            <div class="card table-card">
+              <div class="card-title-row">
+                <div>
+                  <span class="card-label">FOMC 點陣圖人數統計表（Dot Plot Distribution Table）</span>
+                  <div class="card-hint">各年度 19 位 FOMC 官員於每個 25 bps 利率檔位的票數分佈（金色標記為當年中位數所在檔位）</div>
+                </div>
+              </div>
+              <div class="table-scroll">
+                <table class="data-table rates-matrix-table">
+                  <thead id="fed-dot-table-head"></thead>
+                  <tbody id="fed-dot-table-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 6: TAIWAN CBC RATES ==================== -->
+    <section id="sec-cbc" class="panel-section" data-page="cbc">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">台灣央行利率與理監事會戰情室（CBC）</h2>
+          <p class="section-desc">追蹤台灣央行重貼現率歷史路徑、2027 四季理監事會升降息機率與美台利差對股匯房市的影響</p>
+        </div>
+        <div class="badge-gold" id="cbc-stance-badge">載入中...</div>
       </div>
 
       <!-- Top KPI Strip -->
-      <div class="rates-kpi-grid" id="rates-kpi-grid">
+      <div class="rates-kpi-grid">
         <div class="card rates-kpi-card">
-          <div class="rates-kpi-label">Fed 目前目標利率區間</div>
-          <div class="rates-kpi-val mono" id="kpi-fed-range">--</div>
-          <div class="rates-kpi-sub mono" id="kpi-fed-sub">EFFR -- ｜ 2027 點陣圖中位 --</div>
-        </div>
-        <div class="card rates-kpi-card">
-          <div class="rates-kpi-label">下次 FOMC 會議倒數</div>
-          <div class="rates-kpi-val mono" id="kpi-fomc-countdown">-- 天</div>
-          <div class="rates-kpi-sub mono" id="kpi-fomc-next-date">會議日期：--</div>
-        </div>
-        <div class="card rates-kpi-card">
-          <div class="rates-kpi-label">台灣央行重貼現率</div>
+          <div class="rates-kpi-label">台灣重貼現率</div>
           <div class="rates-kpi-val mono" id="kpi-cbc-rate">--%</div>
-          <div class="rates-kpi-sub mono" id="kpi-cbc-sub">最近決議：--</div>
+          <div class="rates-kpi-sub" id="kpi-cbc-rate-sub">創 18 年新高水準</div>
+        </div>
+        <div class="card rates-kpi-card">
+          <div class="rates-kpi-label">上次理監事會決議</div>
+          <div class="rates-kpi-val mono cbc-kpi-md" id="kpi-cbc-last-decision">--</div>
+          <div class="rates-kpi-sub" id="kpi-cbc-last-sub">預防性升息終結連 10 季凍漲</div>
         </div>
         <div class="card rates-kpi-card">
           <div class="rates-kpi-label">美台利差（Fed 中位 − 台灣）</div>
           <div class="rates-kpi-val mono" id="kpi-us-tw-spread">-- bps</div>
-          <div class="rates-kpi-sub" id="kpi-spread-sub">利差牽動外資匯流與台幣強弱</div>
+          <div class="rates-kpi-sub mono" id="kpi-spread-sub">Fed -- vs 台灣 --</div>
+        </div>
+        <div class="card rates-kpi-card">
+          <div class="rates-kpi-label">下次理監事會</div>
+          <div class="rates-kpi-val mono cbc-kpi-md" id="kpi-cbc-next-meeting">--</div>
+          <div class="rates-kpi-sub mono" id="kpi-cbc-next-sub">2027 Q1 理監事會</div>
         </div>
       </div>
 
-      <!-- CME FedWatch Interactive Block -->
-      <div class="card rates-fedwatch-card">
+      <!-- Taiwan CBC Historical Step-Line Chart (2020-2026) -->
+      <div class="card cbc-history-card">
         <div class="card-title-row">
           <div>
-            <span class="card-label">🇺🇸 CME FedWatch 目標利率機率分佈（2027 FOMC 會議）</span>
-            <div class="card-hint" id="fedwatch-meeting-meta">點選下方任一場 FOMC 會議檢視市場定價機率</div>
+            <span class="card-label">🏛️ 台灣央行重貼現率歷史階梯圖（2020–2026）</span>
+            <div class="card-hint">自 2020 年疫情低點 1.125% 一路回升至 2026/12 升息半碼後的 2.125%</div>
           </div>
-          <div class="fedwatch-summary-pills mono" id="fedwatch-summary-pills"></div>
+          <span class="fw-pill gold mono" id="cbc-hist-pill">現行 2.125%</span>
         </div>
-
-        <div class="meeting-pills" id="fomc-meeting-pills"></div>
-
-        <div class="fedwatch-chart-stage">
-          <div id="fedwatch-bar-chart"></div>
+        <div class="cbc-history-stage">
+          <div id="cbc-history-chart"></div>
         </div>
       </div>
 
-      <!-- 2027 Full-Year FOMC Meeting Probabilities Matrix -->
-      <div class="card table-card rates-matrix-card">
-        <div class="card-title-row">
-          <span class="card-label">📅 2027 全年 FOMC 會議機率矩陣（Meeting Probabilities Matrix）</span>
-          <span class="card-hint">單位：%｜點擊任一列同步切換上方長條圖（色塊越深代表市場共識越高）</span>
-        </div>
-        <div class="table-scroll">
-          <table class="data-table rates-matrix-table">
-            <thead id="fedwatch-matrix-head"></thead>
-            <tbody id="fedwatch-matrix-body"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- Taiwan CBC & US-TW Rate Path Dual Charts -->
+      <!-- 2027 CBC Quarterly Probs + US-TW Dual-Axis Rate Path -->
       <div class="rates-dual-grid">
         <div class="card">
           <div class="card-title-row">
-            <span class="card-label">📈 2027 美台央行預期利率路徑（雙軸對照）</span>
-            <span class="card-hint">左軸：Fed 隱含利率 ｜ 右軸：台灣重貼現率</span>
-          </div>
-          <div class="rates-sub-chart-stage">
-            <div id="rates-path-chart"></div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-title-row">
-            <span class="card-label">🇹🇼 台灣央行 2027 四季理監事會升降息機率</span>
+            <span class="card-label">🇹🇼 2027 四季理監事會升降息機率（堆疊柱狀圖）</span>
             <span class="card-hint">降息1碼 / 維持不變 / 升息半碼 / 升息1碼</span>
           </div>
           <div class="rates-sub-chart-stage">
             <div id="cbc-probs-chart"></div>
           </div>
         </div>
+
+        <div class="card">
+          <div class="card-title-row">
+            <span class="card-label">📈 2027 美台央行預期利率路徑（雙軸對比）</span>
+            <span class="card-hint">左軸：Fed 隱含利率 ｜ 右軸：台灣重貼現率</span>
+          </div>
+          <div class="rates-sub-chart-stage">
+            <div id="cbc-path-chart"></div>
+          </div>
+        </div>
       </div>
 
-      <!-- Plain-Language Valuation Impact Banner -->
-      <div class="card rates-insight-banner" id="rates-insight-banner">
+      <!-- Plain-Language Impact Banner (TX Futures, Mortgage, FX) -->
+      <div class="card rates-insight-banner" id="cbc-insight-banner">
         <div class="rates-insight-head">
-          <span class="rates-insight-title">💡 白話戰情解讀：美台利率路徑對台指期估值與籌碼的影響</span>
-          <span class="badge-pill warn" id="rates-stance-badge">評估中</span>
+          <span class="rates-insight-title">💡 白話戰情解讀：台灣央行利率對台指期、房貸與匯率的影響</span>
+          <span class="badge-pill warn" id="cbc-insight-badge">評估中</span>
         </div>
-        <div class="rates-insight-body" id="rates-insight-body">載入利率路徑解讀中...</div>
+        <div class="rates-insight-body" id="cbc-insight-body">載入利率路徑解讀中...</div>
       </div>
     </section>
   </main>
@@ -477,6 +768,6 @@
     <p class="footer-warn">免責聲明：本網站所有數據、指標與歷史回測僅供個人量化研究與紀律檢核，不構成任何投資建議。</p>
   </footer>
 
-  <script src="app.js?v=7"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>
