@@ -1484,9 +1484,9 @@ async function fetchBtcEtfFlows() {
   const latestDay = flow_30d.length ? flow_30d[flow_30d.length - 1] : null;
   const sum5d = flow_30d.length ? round(flow_30d.slice(-5).reduce((a, r) => a + r.netflow_m, 0), 1) : null;
   const sum30d = flow_30d.length ? round(flow_30d.reduce((a, r) => a + r.netflow_m, 0), 1) : null;
-  const cumTotalB = all.status === 'fulfilled' && Number.isFinite(Number(all.value?.data?.total))
-    ? round(Number(all.value.data.total) / 1e9, 2)
-    : (flow_all.length ? round(flow_all.reduce((a, r) => a + r.netflow_m, 0) / 1000, 2) : null);
+  const cumTotalB = flow_all.length
+    ? round(flow_all.reduce((a, r) => a + r.netflow_m, 0) / 1000, 2)
+    : null;
   const totalAumB = totalAumUsd > 0
     ? round(totalAumUsd / 1e9, 2)
     : (aum_all.length ? aum_all[aum_all.length - 1].aum_b : null);
