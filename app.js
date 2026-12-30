@@ -28,6 +28,7 @@ const STATE = {
   macroKey: 'vix',     // active indicator on #macro chart
   macroRange: '6M',    // 1M | 3M | 6M | 1Y | ALL
   fomcMeetingIdx: 0,   // selected meeting index on #fed
+  cbcMeetingIdx: 0,    // selected quarter index on #cbc
   fedTab: 'current',   // current | compare | probabilities | aggregated | historical | downloads | prior_hikes | dot_chart | dot_table
 };
 
@@ -2171,10 +2172,84 @@ function renderCbcPage(d) {
   const histPill = document.getElementById('cbc-hist-pill');
   if (histPill) histPill.textContent = `現行重貼現率 ${tw.current_rate}%`;
 
+  renderCbcMeetingPills(d);
+  renderCbcProbMatrix(d);
   renderCbcInsight(d);
   if (STATE.page === 'cbc') {
     requestAnimationFrame(() => renderCbcCharts(d));
   }
+}
+
+function selectCbcMeeting(idx) {
+  STATE.cbcMeetingIdx = idx;
+  if (!RAW_DATA) return;
+  renderCbcMeetingPills(RAW_DATA);
+  renderCbcProbMatrix(RAW_DATA);
+  renderCbcProbsChart(RAW_DATA);
+}
+
+function renderCbcMeetingPills(d) {
+  const pillsEl = document.getElementById('cbc-meeting-pills');
+  const meetings = d?.rates?.taiwan?.meetings_2027 || [];
+  if (!pillsEl || !meetings.length) return;
+  if (STATE.cbcMeetingIdx >= meetings.length) STATE.cbcMeetingIdx = 0;
+
+  pillsEl.innerHTML = meetings
+    .map((m, idx) => `
+      <button class="meeting-pill ${idx === STATE.cbcMeetingIdx ? 'active' : ''}" data-cbc-idx="${idx}">
+        <span class="mp-date">${m.label}</span>
+        <span class="mp-rate">預期 ${Number(m.expected_rate).toFixed(3)}%</span>
+      </button>`)
+    .join('');
+
+  pillsEl.querySelectorAll('[data-cbc-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectCbcMeeting(Number(btn.dataset.cbcIdx));
+    });
+  });
+}
+
+function renderCbcProbMatrix(d) {
+  const bodyEl = document.getElementById('cbc-prob-matrix-body');
+  const meetings = d?.rates?.taiwan?.meetings_2027 || [];
+  if (!bodyEl || !meetings.length) return;
+  const outcomes = ['降息1碼', '維持不變', '升息半碼', '升息1碼'];
+
+  bodyEl.innerHTML = meetings
+    .map((m, idx) => {
+      let topKey = outcomes[0];
+      let topVal = -1;
+      for (const k of outcomes) {
+        const v = Number(m.probs?.[k] ?? 0);
+        if (v > topVal) {
+          topVal = v;
+          topKey = k;
+        }
+      }
+      const cells = outcomes
+        .map((k) => {
+          const val = Number(m.probs?.[k] ?? 0);
+          const isTop = k === topKey && val > 0;
+          const alpha = val > 0 ? Math.min(0.65, 0.08 + (val / 100) * 0.62) : 0;
+          const bg = val > 0 ? `rgba(245, 196, 81, ${alpha.toFixed(2)})` : 'transparent';
+          return `<td class="prob-cell ${val <= 0 ? 'zero' : ''} ${isTop ? 'top-prob' : ''}" style="background:${bg}">${val.toFixed(1)}%</td>`;
+        })
+        .join('');
+      return `
+        <tr class="${idx === STATE.cbcMeetingIdx ? 'active-row' : ''}" data-cbc-row-idx="${idx}">
+          <td><strong>${m.label}</strong></td>
+          <td style="color:var(--gold)">${Number(m.expected_rate).toFixed(3)}%</td>
+          ${cells}
+          <td style="color:var(--cyan)">${topKey} (${topVal.toFixed(1)}%)</td>
+        </tr>`;
+    })
+    .join('');
+
+  bodyEl.querySelectorAll('[data-cbc-row-idx]').forEach((tr) => {
+    tr.addEventListener('click', () => {
+      selectCbcMeeting(Number(tr.dataset.cbcRowIdx));
+    });
+  });
 }
 
 function renderCbcCharts(d) {
@@ -2391,24 +2466,67 @@ function renderCbcPathChart(d) {
 function renderCbcProbsChart(d) {
   const el = document.getElementById('cbc-probs-chart');
   if (!el || typeof echarts === 'undefined' || !d?.rates?.taiwan) return;
-  const meetings = d.rates.taiwan.meetings_2027 || [];
+  const tw = d.rates.taiwan;
+  const meetings = tw.meetings_2027 || [];
+  const m = meetings[STATE.cbcMeetingIdx] || meetings[0];
+  if (!m) return;
+
+  const outcomes = [
+    { key: '降息1碼', axisLabel: '降息1碼\n(-25bp)', targetRate: Number((tw.current_rate - 0.25).toFixed(3)) },
+    { key: '維持不變', axisLabel: '維持不變\n(現況)', targetRate: Number(tw.current_rate.toFixed(3)) },
+    { key: '升息半碼', axisLabel: '升息半碼\n(+12.5bp)', targetRate: Number((tw.current_rate + 0.125).toFixed(3)) },
+    { key: '升息1碼', axisLabel: '升息1碼\n(+25bp)', targetRate: Number((tw.current_rate + 0.25).toFixed(3)) },
+  ];
+
+  let topKey = outcomes[0].key;
+  let topVal = -1;
+  for (const o of outcomes) {
+    const v = Number(m.probs?.[o.key] ?? 0);
+    if (v > topVal) {
+      topVal = v;
+      topKey = o.key;
+    }
+  }
+
+  const metaEl = document.getElementById('cbc-probs-meta');
+  if (metaEl) {
+    metaEl.textContent = `${m.label}（${m.date}）｜主流共識：${topKey} (${topVal.toFixed(1)}%) ｜預期重貼現率 ${Number(m.expected_rate).toFixed(3)}%`;
+  }
 
   if (!CBC_PROBS_CHART) {
     CBC_PROBS_CHART = echarts.init(el);
     window.addEventListener('resize', () => CBC_PROBS_CHART && CBC_PROBS_CHART.resize());
   }
 
-  const actions = [
-    { key: '降息1碼', color: '#22c55e' },
-    { key: '維持不變', color: '#38bdf8' },
-    { key: '升息半碼', color: '#f5c451' },
-    { key: '升息1碼', color: '#ef4444' },
-  ];
+  const barData = outcomes.map((o) => {
+    const val = Number(m.probs?.[o.key] ?? 0);
+    const isTop = o.key === topKey && val > 0;
+    const isHold = o.key === '維持不變';
+    return {
+      value: val,
+      itemStyle: {
+        color: isTop
+          ? new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+              { offset: 0, color: '#fde07b' },
+              { offset: 1, color: '#d49a24' },
+            ])
+          : isHold
+            ? new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                { offset: 0, color: '#38bdf8' },
+                { offset: 1, color: '#0284c7' },
+              ])
+            : 'rgba(245, 196, 81, 0.35)',
+        borderRadius: [6, 6, 0, 0],
+        borderColor: isTop ? '#f5c451' : isHold ? '#38bdf8' : 'rgba(245, 196, 81, 0.45)',
+        borderWidth: isTop || isHold ? 1.5 : 1,
+      },
+    };
+  });
 
   CBC_PROBS_CHART.setOption(
     {
       backgroundColor: 'transparent',
-      animationDuration: 300,
+      animationDuration: 280,
       tooltip: {
         trigger: 'axis',
         axisPointer: { type: 'shadow' },
@@ -2417,50 +2535,47 @@ function renderCbcProbsChart(d) {
         textStyle: { color: '#e8edf5', fontSize: 12, fontFamily: 'JetBrains Mono, monospace' },
         formatter: (ps) => {
           if (!ps?.length) return '';
-          const m = meetings[ps[0].dataIndex];
-          if (!m) return '';
-          let html = `<div style="font-weight:700;color:#f5c451;margin-bottom:4px">${m.label}</div>`;
-          for (const p of ps) {
-            html += `<div style="display:flex;justify-content:space-between;gap:14px"><span>${p.marker}${p.seriesName}</span><b>${p.value}%</b></div>`;
-          }
-          html += `<div style="margin-top:4px;border-top:1px solid #222b3d;padding-top:4px;color:#38bdf8">預期重貼現率：<b>${m.expected_rate}%</b></div>`;
-          return html;
+          const o = outcomes[ps[0].dataIndex];
+          const val = Number(m.probs?.[o.key] ?? 0);
+          return `<div style="font-weight:700;color:#f5c451;margin-bottom:4px">${m.label}</div>
+            <div>利率決議：<b>${o.key}</b></div>
+            <div>對應利率：<b>${o.targetRate.toFixed(3)}%</b></div>
+            <div>市場機率：<b style="color:#f5c451">${val.toFixed(1)}%</b></div>
+            <div style="margin-top:4px;border-top:1px solid #222b3d;padding-top:4px;color:#38bdf8">預期重貼現率：<b>${Number(m.expected_rate).toFixed(3)}%</b></div>`;
         },
       },
-      legend: {
-        top: 0,
-        textStyle: { color: '#b4c0d4', fontSize: 11.5 },
-      },
-      grid: { left: 48, right: 20, top: 38, bottom: 38 },
+      grid: { left: 50, right: 20, top: 32, bottom: 48 },
       xAxis: {
         type: 'category',
-        data: meetings.map((m) => m.label),
+        data: outcomes.map((o) => o.axisLabel),
         axisLine: { lineStyle: { color: '#222b3d' } },
-        axisLabel: { color: '#c6d0e0', fontSize: 11 },
+        axisLabel: { color: '#c6d0e0', fontSize: 11.5, interval: 0 },
       },
       yAxis: {
         type: 'value',
+        name: '機率 (%)',
         max: 100,
+        nameTextStyle: { color: '#8b97ad', fontSize: 11 },
         axisLabel: { color: '#8b97ad', formatter: '{value}%' },
         splitLine: { lineStyle: { color: 'rgba(139, 151, 173, 0.12)' } },
       },
-      series: actions.map((a) => ({
-        name: a.key,
-        type: 'bar',
-        stack: 'cbc',
-        barMaxWidth: 52,
-        itemStyle: { color: a.color },
-        label: {
-          show: true,
-          position: 'inside',
-          color: '#0b0e14',
-          fontWeight: 700,
-          fontSize: 11,
-          fontFamily: 'JetBrains Mono, monospace',
-          formatter: ({ value }) => (value >= 12 ? `${value}%` : ''),
+      series: [
+        {
+          name: '理監事會機率',
+          type: 'bar',
+          barMaxWidth: 56,
+          label: {
+            show: true,
+            position: 'top',
+            color: '#e8edf5',
+            fontFamily: 'JetBrains Mono, monospace',
+            fontWeight: 700,
+            fontSize: 12,
+            formatter: ({ value }) => `${Number(value).toFixed(1)}%`,
+          },
+          data: barData,
         },
-        data: meetings.map((m) => Number(m.probs?.[a.key] ?? 0)),
-      })),
+      ],
     },
     { notMerge: true }
   );
