@@ -1163,42 +1163,112 @@ function twFactorScores({ closes, vix, foreign20, pc, retail }) {
 }
 
 function buildTaiwanFearGreed({ twiiRows, instDaily, vixRows, chips, futHist }) {
-  if (!twiiRows || twiiRows.length < 210) return null;
-  const closesAll = twiiRows.map((r) => r.close);
-  const instSorted = instDaily.filter((r) => Number.isFinite(r.foreign));
-  const fHist = (futHist || []).slice().sort((a, b) => a.date.localeCompare(b.date));
-  const history = [];
-  const start = Math.max(200, twiiRows.length - 90);
-  for (let i = start; i < twiiRows.length; i++) {
-    const d = twiiRows[i].date;
-    const win = instSorted.filter((r) => r.date <= d).slice(-20);
-    const f20 = win.length >= 10 ? win.reduce((a, r) => a + r.foreign, 0) : null;
-    const vix = lastAtOrBefore(vixRows, d);
-    const fh = fHist.find((h) => h.date === d);
-    const fs = twFactorScores({
-      closes: closesAll.slice(0, i + 1), vix, foreign20: f20,
-      pc: fh?.pc_ratio ?? null, retail: fh?.mtx_retail_ratio ?? null,
-    });
-    const sc = avg([fs.momentum, fs.rsiScore, fs.options, fs.retail, fs.vixForeign]);
-    if (sc !== null) history.push({ date: d, score: round(sc, 1), taiex: round(twiiRows[i].close, 2) });
+  // Build full multi-decade series from institutional_daily (2004-present) with TAIEX + Foreign + VIX
+  const baseRows = (instDaily || [])
+    .filter((r) => r.date && Number.isFinite(r.taiex) && r.taiex > 0)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const useInst = baseRows.length >= 250;
+  const priceRows = useInst
+    ? baseRows.map((r) => ({ date: r.date, close: r.taiex, foreign: Number.isFinite(r.foreign) ? r.foreign : null }))
+    : (twiiRows || []).map((r) => ({ date: r.date, close: r.close, foreign: null }));
+  if (priceRows.length < 210) return null;
+
+  const fHistMap = new Map();
+  for (const h of futHist || []) {
+    if (h?.date) fHistMap.set(h.date, h);
   }
-  const lastIdx = twiiRows.length - 1;
-  const win = instSorted.slice(-20);
-  const f20 = win.length >= 10 ? win.reduce((a, r) => a + r.foreign, 0) : null;
-  const vix = vixRows.length ? vixRows[vixRows.length - 1].value : null;
+  const vixSorted = (vixRows || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+
+  const n = priceRows.length;
+  const closesAll = priceRows.map((r) => r.close);
+
+  // Prefix sums for O(1) SMA60, SMA200, and 20D foreign net sum
+  const pSum = new Float64Array(n + 1);
+  const fSum = new Float64Array(n + 1);
+  const fCnt = new Int32Array(n + 1);
+  for (let i = 0; i < n; i++) {
+    pSum[i + 1] = pSum[i] + closesAll[i];
+    const fv = priceRows[i].foreign;
+    fSum[i + 1] = fSum[i] + (fv !== null ? fv : 0);
+    fCnt[i + 1] = fCnt[i] + (fv !== null ? 1 : 0);
+  }
+
+  // Rolling RSI(14) in O(N)
+  const rsiArr = new Array(n).fill(null);
+  let avgGain = 0;
+  let avgLoss = 0;
+  for (let i = 1; i < n; i++) {
+    const diff = closesAll[i] - closesAll[i - 1];
+    const gain = diff > 0 ? diff : 0;
+    const loss = diff < 0 ? -diff : 0;
+    if (i <= 14) {
+      avgGain += gain;
+      avgLoss += loss;
+      if (i === 14) {
+        avgGain /= 14;
+        avgLoss /= 14;
+        rsiArr[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+      }
+    } else {
+      avgGain = (avgGain * 13 + gain) / 14;
+      avgLoss = (avgLoss * 13 + loss) / 14;
+      rsiArr[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+    }
+  }
+
+  const history = [];
+  let vixPtr = 0;
+  let curVix = null;
+  for (let i = 200; i < n; i++) {
+    const d = priceRows[i].date;
+    while (vixPtr < vixSorted.length && vixSorted[vixPtr].date <= d) {
+      curVix = vixSorted[vixPtr].value;
+      vixPtr++;
+    }
+    const c = closesAll[i];
+    const s60 = (pSum[i + 1] - pSum[i + 1 - 60]) / 60;
+    const s200 = (pSum[i + 1] - pSum[i + 1 - 200]) / 200;
+    const b60 = s60 > 0 ? ((c - s60) / s60) * 100 : null;
+    const b200 = s200 > 0 ? ((c - s200) / s200) * 100 : null;
+    const m60 = lin(b60, [[-15, 5], [0, 50], [15, 95]]);
+    const m200 = lin(b200, [[-20, 5], [0, 50], [20, 95]]);
+    const momentum = avg([m60, m200]);
+    const rsiScore = rsiArr[i] === null ? null : clamp100(rsiArr[i]);
+    const cnt20 = fCnt[i + 1] - fCnt[i + 1 - 20];
+    const f20 = cnt20 >= 10 ? fSum[i + 1] - fSum[i + 1 - 20] : null;
+    const vixS = lin(curVix, [[12, 90], [20, 50], [35, 5]]);
+    const fS = lin(f20, [[-1500, 10], [0, 50], [1500, 90]]);
+    const vixForeign = avg([vixS, fS]);
+    const fh = fHistMap.get(d);
+    const options = fh?.pc_ratio != null ? lin(fh.pc_ratio, [[40, 10], [100, 50], [150, 90]]) : null;
+    const retail = fh?.mtx_retail_ratio != null ? lin(fh.mtx_retail_ratio, [[-25, 90], [0, 50], [30, 15]]) : null;
+    const sc = avg([momentum, rsiScore, options, retail, vixForeign]);
+    if (sc !== null) history.push({ date: d, score: round(sc, 1), taiex: round(c, 2) });
+  }
+
+  const lastIdx = n - 1;
+  const f20Now = fCnt[n] - fCnt[n - 20] >= 10 ? fSum[n] - fSum[n - 20] : null;
+  const vixNow = vixSorted.length ? vixSorted[vixSorted.length - 1].value : null;
   const fs = twFactorScores({
-    closes: closesAll, vix, foreign20: f20, pc: chips.pc_ratio, retail: chips.mtx_retail_ratio,
+    closes: closesAll, vix: vixNow, foreign20: f20Now, pc: chips.pc_ratio, retail: chips.mtx_retail_ratio,
   });
   const factors = [
     { name: 'momentum', title: '指數動能 (vs 60MA/200MA)', score: round(fs.momentum, 1), value: `60MA ${fmtSigned(fs.b60, 1, '%')} / 200MA ${fmtSigned(fs.b200, 1, '%')}`, note: '高於均線偏貪婪、跌破均線偏恐慌' },
     { name: 'rsi', title: 'TAIEX RSI(14)', score: round(fs.rsiScore, 1), value: `${round(fs.rsi, 1)}`, note: 'RSI 直接映射 0–100' },
     { name: 'options', title: '選擇權 P/C Ratio', score: round(fs.options, 1), value: `${chips.pc_ratio}%`, note: '40%→10、100%→50、150%→90；Put 越多越偏樂觀(莊家撐盤)' },
     { name: 'retail_contrarian', title: '小台散戶多空比 (反向)', score: round(fs.retail, 1), value: `${fmtSigned(chips.mtx_retail_ratio, 2, '%')}`, note: '+30%→15、0%→50、-25%→90；散戶越偏空越偏貪婪' },
-    { name: 'vix_foreign', title: 'VIX ＋ 外資 20 日買賣超', score: round(fs.vixForeign, 1), value: `VIX ${vix} / 外資20D ${f20 === null ? '--' : fmtSigned(f20, 0, '億')}`, note: 'VIX 低、外資買超偏貪婪' },
+    { name: 'vix_foreign', title: 'VIX ＋ 外資 20 日買賣超', score: round(fs.vixForeign, 1), value: `VIX ${vixNow} / 外資20D ${f20Now === null ? '--' : fmtSigned(f20Now, 0, '億')}`, note: 'VIX 低、外資買超偏貪婪' },
   ];
   const score = round(avg(factors.map((f) => f.score)), 1);
-  if (history.length) history[history.length - 1] = { ...history[history.length - 1], score: history[history.length - 1].score };
-  return { score, label: fgLabel(score), date: twiiRows[lastIdx].date, factors, history_90d: history };
+  if (history.length) history[history.length - 1] = { ...history[history.length - 1], score };
+  return {
+    score,
+    label: fgLabel(score),
+    date: priceRows[lastIdx].date,
+    factors,
+    history_all: history,
+    history_90d: history.slice(-90),
+  };
 }
 
 function buildUsFearGreed({ macro, soxRows, dxyRows }) {
@@ -1440,7 +1510,7 @@ async function main() {
     fetchTaifexData(),
     fetchForeignTxHistory(existing.foreign_tx_daily || []),
     fetchTwseMargin(),
-    fetchYahooSeries('^VIX', '2y', '1d'),
+    fetchYahooSeries('^VIX', 'max', '1d'),
     fetchYahooSeries('^TNX', '2y', '1d'),
     fetchYahooSeries('DX-Y.NYB', '2y', '1d'),
     fetchYahooSeries('TWD=X', '2y', '1d'),
@@ -1975,7 +2045,9 @@ async function main() {
   }
 
   // ===== Fear & Greed + Crypto =====
-  const vixRowsFg = (macro_history.vix || []).map((r) => ({ date: r.date, value: r.value }));
+  const vixRowsFg = vixRes.status === 'fulfilled'
+    ? vixRes.value.rows.map((r) => ({ date: r.date, value: round(r.close, 2) }))
+    : (macro_history.vix || []).map((r) => ({ date: r.date, value: r.value }));
   let taiwanFg = null;
   try {
     taiwanFg = buildTaiwanFearGreed({
