@@ -1423,6 +1423,93 @@ async function fetchFundingRates() {
   return { source: 'binance_fapi', BTC: b.status === 'fulfilled' ? b.value : null, ETH: e.status === 'fulfilled' ? e.value : null };
 }
 
+async function fetchBtcEtfFlows() {
+  const hdr = { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' };
+  const get = async (u) => {
+    const r = await fetch(u, { headers: hdr, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  };
+  const [d30, y1, all, aum, list] = await Promise.allSettled([
+    get('https://api.coinmarketcap.com/data-api/v3/etf/overview/netflow/chart?category=btc&range=30d'),
+    get('https://api.coinmarketcap.com/data-api/v3/etf/overview/netflow/chart?category=btc&range=1y'),
+    get('https://api.coinmarketcap.com/data-api/v3/etf/overview/netflow/chart?category=btc&range=all'),
+    get('https://api.coinmarketcap.com/data-api/v3/etf/overview/aum/chart?category=btc&range=all'),
+    get('https://api.coinmarketcap.com/data-api/v3/etf/list?category=btc'),
+  ]);
+  const mapPts = (res) => {
+    if (res.status !== 'fulfilled') return [];
+    return (res.value?.data?.points || [])
+      .filter((p) => p && Number.isFinite(Number(p.value)) && p.timestamp)
+      .map((p) => ({
+        date: new Date(Number(p.timestamp)).toISOString().slice(0, 10),
+        netflow_m: round(Number(p.value) / 1e6, 2),
+        btc_price: Number.isFinite(Number(p.cryptoPrice)) ? round(Number(p.cryptoPrice), 2) : null,
+      }))
+      .sort((a, b) => a.date.localeCompare(b.date));
+  };
+  const flow_30d = mapPts(d30);
+  const flow_1y = mapPts(y1);
+  const flow_all = mapPts(all);
+  const aum_all = aum.status === 'fulfilled'
+    ? (aum.value?.data?.points || [])
+        .filter((p) => p && Number.isFinite(Number(p.value)) && p.timestamp)
+        .map((p) => ({
+          date: new Date(Number(p.timestamp)).toISOString().slice(0, 10),
+          aum_b: round(Number(p.value) / 1e9, 2),
+          btc_price: Number.isFinite(Number(p.cryptoPrice)) ? round(Number(p.cryptoPrice), 2) : null,
+        }))
+        .sort((a, b) => a.date.localeCompare(b.date))
+    : [];
+
+  const rawList = list.status === 'fulfilled' && Array.isArray(list.value?.data) ? list.value.data : [];
+  const usSpot = rawList
+    .filter((x) => x.country === 'us' && x.type === 'Spot' && (x.aum > 0 || x.marketcap > 0))
+    .sort((a, b) => (b.aum || b.marketcap || 0) - (a.aum || a.marketcap || 0));
+  const totalAumUsd = usSpot.reduce((acc, x) => acc + (x.aum || x.marketcap || 0), 0);
+  const spot_list = usSpot.map((x) => {
+    const aumUsd = x.aum || x.marketcap || 0;
+    return {
+      ticker: x.ticker,
+      name: x.name,
+      price: Number.isFinite(x.price) ? round(x.price, 2) : null,
+      aum_m: round(aumUsd / 1e6, 1),
+      share_pct: totalAumUsd > 0 ? round((aumUsd / totalAumUsd) * 100, 1) : null,
+      premium_pct: Number.isFinite(x.premiumDiscount) ? round(x.premiumDiscount, 2) : null,
+      vol_m: Number.isFinite(x.volume) ? round(x.volume / 1e6, 1) : null,
+      fee_pct: Number.isFinite(x.netFee) ? round(x.netFee, 2) : null,
+    };
+  });
+
+  const latestDay = flow_30d.length ? flow_30d[flow_30d.length - 1] : null;
+  const sum5d = flow_30d.length ? round(flow_30d.slice(-5).reduce((a, r) => a + r.netflow_m, 0), 1) : null;
+  const sum30d = flow_30d.length ? round(flow_30d.reduce((a, r) => a + r.netflow_m, 0), 1) : null;
+  const cumTotalB = all.status === 'fulfilled' && Number.isFinite(Number(all.value?.data?.total))
+    ? round(Number(all.value.data.total) / 1e9, 2)
+    : (flow_all.length ? round(flow_all.reduce((a, r) => a + r.netflow_m, 0) / 1000, 2) : null);
+  const totalAumB = totalAumUsd > 0
+    ? round(totalAumUsd / 1e9, 2)
+    : (aum_all.length ? aum_all[aum_all.length - 1].aum_b : null);
+
+  if (!flow_30d.length && !spot_list.length) return null;
+  return {
+    updated_at: new Date().toISOString(),
+    source: 'coinmarketcap_etf',
+    latest_date: latestDay?.date || null,
+    latest_netflow_m: latestDay?.netflow_m ?? null,
+    sum_5d_m: sum5d,
+    sum_30d_m: sum30d,
+    cum_netflow_b: cumTotalB,
+    total_aum_b: totalAumB,
+    ibit_share_pct: spot_list.find((x) => x.ticker === 'IBIT')?.share_pct ?? null,
+    flow_30d,
+    flow_1y,
+    flow_all,
+    aum_all,
+    spot_list,
+  };
+}
+
 async function buildCrypto() {
   const majors = [['BTC', 'Bitcoin', 'BTC-USD'], ['ETH', 'Ethereum', 'ETH-USD'], ['SOL', 'Solana', 'SOL-USD']];
   const reqs = await Promise.allSettled([
@@ -1430,6 +1517,7 @@ async function buildCrypto() {
     ...majors.map(([, , y]) => fetchYahooSeries(y, '2y', '1wk')),
     ...CRYPTO_ETFS.map((e) => fetchYahooSeries(e.ticker, '1mo', '1d')),
     fetchFundingRates(),
+    fetchBtcEtfFlows(),
   ]);
   const ok = (i) => (reqs[i].status === 'fulfilled' ? reqs[i].value : null);
   const out = { updated_at: new Date().toISOString(), majors: {}, etfs: [] };
@@ -1460,8 +1548,10 @@ async function buildCrypto() {
       };
     }
   }
-  const fr = reqs[reqs.length - 1];
+  const fr = reqs[reqs.length - 2];
   out.funding_rates = fr.status === 'fulfilled' ? fr.value : null;
+  const btcFlows = reqs[reqs.length - 1];
+  out.btc_etf_flows = btcFlows.status === 'fulfilled' ? btcFlows.value : null;
   return out;
 }
 
