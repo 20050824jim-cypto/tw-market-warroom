@@ -16,6 +16,7 @@ let yBounds = [null, null, null];
 const STATE = {
   page: 'home',        // home | bottom | institutional | futures | cbc | macro | fed
   newsCat: 'all',      // all | 台股 | 美股總經
+  vipCat: 'all',       // all | trump | musk | fed | tech
   featuredIdx: 0,      // active slide index in Featured News Carousel
   stripPage: 0,        // active page index in 2-col News Strip
   series: 'total',     // foreign | trust | dealer_total | total
@@ -101,6 +102,12 @@ function switchPage(page, updateHash = true) {
   window.scrollTo({ top: 0, behavior: 'instant' });
 
   // 5. Render & resize ECharts cleanly after section becomes visible
+  if (target === 'home' && RAW_DATA) {
+    requestAnimationFrame(() => {
+      renderHomeMarkets(RAW_DATA);
+      setTimeout(() => resizeHomeSparkCharts(), 60);
+    });
+  }
   if (target === 'institutional' && RAW_DATA) {
     requestAnimationFrame(() => {
       renderInstChart(RAW_DATA);
@@ -2725,80 +2732,123 @@ function formatRelativeTime(isoStr) {
   return new Date(ts).toLocaleDateString('zh-TW', { month: '2-digit', day: '2-digit' });
 }
 
+const HOME_SPARK_CHARTS = {};
+
+function resizeHomeSparkCharts() {
+  Object.values(HOME_SPARK_CHARTS).forEach((c) => c && c.resize());
+}
+window.addEventListener('resize', resizeHomeSparkCharts);
+
+function renderHomeMarkets(d) {
+  const list = Array.isArray(d?.home_markets) ? d.home_markets : [];
+  const colors = getColors();
+  for (const m of list) {
+    const pxEl = document.getElementById(`mkt-px-${m.key}`);
+    const chgEl = document.getElementById(`mkt-chg-${m.key}`);
+    if (pxEl) {
+      const isBtc = m.key === 'btc';
+      pxEl.textContent = Number.isFinite(m.price)
+        ? (isBtc ? `$${Math.round(m.price).toLocaleString('en-US')}` : m.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }))
+        : '--';
+    }
+    if (chgEl) {
+      const pct = m.change_pct;
+      chgEl.textContent = Number.isFinite(pct) ? `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%` : '--';
+      chgEl.className = `mkt-spark-chg mono ${valClass(pct)}`;
+    }
+    const dom = document.getElementById(`spark-${m.key}`);
+    if (!dom || typeof echarts === 'undefined' || !Array.isArray(m.spark) || m.spark.length < 2) continue;
+    let ch = HOME_SPARK_CHARTS[m.key];
+    if (ch && ch.getDom() !== dom) { ch.dispose(); ch = null; }
+    if (!ch) { ch = echarts.init(dom); HOME_SPARK_CHARTS[m.key] = ch; }
+    const firstV = m.spark[0].value;
+    const lastV = m.spark[m.spark.length - 1].value;
+    const lineColor = lastV >= firstV ? colors.pos : colors.neg;
+    const areaTop = lastV >= firstV
+      ? (STATE.scheme === 'tw' ? 'rgba(239, 68, 68, 0.28)' : 'rgba(34, 197, 94, 0.28)')
+      : (STATE.scheme === 'tw' ? 'rgba(34, 197, 94, 0.25)' : 'rgba(239, 68, 68, 0.25)');
+    ch.setOption({
+      animation: false,
+      grid: { left: 2, right: 2, top: 4, bottom: 2 },
+      tooltip: {
+        trigger: 'axis',
+        confine: true,
+        backgroundColor: '#121722',
+        borderColor: '#222b3d',
+        textStyle: { color: '#e8edf5', fontSize: 11 },
+        formatter: (params) => {
+          const p = params?.[0];
+          if (!p) return '';
+          const v = Number(p.value);
+          const vTxt = m.key === 'btc' ? `$${Math.round(v).toLocaleString('en-US')}` : v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          return `<span class="mono">${escapeHtml(p.name)}</span><br/><b>${vTxt}</b>`;
+        },
+      },
+      xAxis: { type: 'category', show: false, boundaryGap: false, data: m.spark.map((r) => r.date) },
+      yAxis: { type: 'value', show: false, scale: true },
+      series: [{
+        type: 'line',
+        data: m.spark.map((r) => r.value),
+        smooth: 0.25,
+        showSymbol: false,
+        lineStyle: { color: lineColor, width: 1.8 },
+        areaStyle: {
+          color: {
+            type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
+            colorStops: [
+              { offset: 0, color: areaTop },
+              { offset: 1, color: 'rgba(11, 14, 20, 0)' },
+            ],
+          },
+        },
+      }],
+    }, true);
+  }
+}
+
+function renderVipFeed(d) {
+  const listEl = document.getElementById('home-vip-list');
+  const metaEl = document.getElementById('vip-feed-meta');
+  if (!listEl) return;
+  const all = Array.isArray(d?.vip_feed) ? d.vip_feed : [];
+  const filtered = STATE.vipCat === 'all' ? all : all.filter((it) => it.cat === STATE.vipCat);
+  if (metaEl) {
+    metaEl.textContent = all.length > 0
+      ? `Truth Social 宏觀直譯・馬斯克・Fed・科技巨頭（共 ${all.length} 則）`
+      : 'Truth Social 宏觀直譯・馬斯克・Fed・科技巨頭';
+  }
+  if (filtered.length === 0) {
+    listEl.innerHTML = '<div class="news-empty">此分類暫無最新大人物動態，請切換分類或稍後重新讀取。</div>';
+    return;
+  }
+  listEl.innerHTML = filtered
+    .map((it) => {
+      const safeUrl = /^https?:\/\//i.test(it.url || '') ? it.url : '#';
+      const relTime = formatRelativeTime(it.published_at) || formatNewsDate(it.published_at);
+      const col = it.color || '#f5c451';
+      return `
+        <a class="vip-item" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">
+          <div class="vip-item-top">
+            <span class="vip-tag" style="color:${escapeHtml(col)};background:${escapeHtml(col)}1f;border:1px solid ${escapeHtml(col)}4d">${escapeHtml(it.tag || 'VIP')}</span>
+            <span class="vip-time mono">${escapeHtml(relTime)}</span>
+          </div>
+          <div class="vip-title">${escapeHtml(it.title || '')}</div>
+          <div class="vip-meta mono">
+            <span>${escapeHtml(it.source || '')}</span>
+            <span>原文 ↗</span>
+          </div>
+        </a>`;
+    })
+    .join('');
+}
+
 function renderHome(d) {
   if (!d) return;
-
-  // 1. TAIEX KPI
-  const s = d.institutional_summary || {};
-  const taiexVal = s.taiex ?? d.technicals?.close;
-  const taiexEl = document.getElementById('pulse-taiex');
-  const taiexChgEl = document.getElementById('pulse-taiex-chg');
-  if (taiexEl) {
-    taiexEl.textContent = Number.isFinite(taiexVal)
-      ? taiexVal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-      : '--';
-    taiexEl.style.color = 'var(--gold)';
+  if (STATE.page === 'home') {
+    requestAnimationFrame(() => renderHomeMarkets(d));
   }
-  if (taiexChgEl) {
-    const chg = s.taiex_change;
-    const chgTxt = fmtSigned(chg, 2);
-    taiexChgEl.innerHTML = `<span class="${valClass(chg)}">${chgTxt}</span><span>｜${escapeHtml(s.date || d.data_date || '')}</span>`;
-  }
-
-  // 2. Foreign TX Futures Net OI KPI
-  const f = d.futures_chips || {};
-  const txEl = document.getElementById('pulse-tx-net');
-  const txSubEl = document.getElementById('pulse-tx-sub');
-  if (txEl) {
-    txEl.textContent = Number.isFinite(f.tx_foreign_net) ? `${fmtInt(f.tx_foreign_net)} 口` : '--';
-    txEl.className = `pulse-val mono ${valClass(f.tx_foreign_net)}`;
-  }
-  if (txSubEl) {
-    const mtxTxt = Number.isFinite(f.mtx_retail_ratio) ? fmtSigned(f.mtx_retail_ratio, 1, '%') : '--';
-    txSubEl.textContent = `小台散戶多空比 ${mtxTxt}`;
-  }
-
-  // 3. Fed Next Meeting Hike Probability KPI
-  const fed = d.rates?.fed;
-  const fedLabelEl = document.getElementById('pulse-fed-label');
-  const fedProbEl = document.getElementById('pulse-fed-prob');
-  const fedSubEl = document.getElementById('pulse-fed-sub');
-  if (fed && Array.isArray(fed.meetings) && fed.meetings.length > 0) {
-    const nextM = fed.meetings[0];
-    const curLow = Array.isArray(fed.current_range_bps) ? fed.current_range_bps[0] : 375;
-    let hikeProb = 0;
-    let cutProb = 0;
-    for (const [bKey, pVal] of Object.entries(nextM.probs || {})) {
-      const bLow = parseInt(String(bKey).split('-')[0], 10);
-      if (Number.isFinite(bLow)) {
-        if (bLow > curLow) hikeProb += Number(pVal) || 0;
-        else if (bLow < curLow) cutProb += Number(pVal) || 0;
-      }
-    }
-    if (fedLabelEl) fedLabelEl.textContent = `Fed 下次升息機率 (${nextM.label || nextM.date})`;
-    if (fedProbEl) {
-      fedProbEl.textContent = `${hikeProb.toFixed(1)}%`;
-      fedProbEl.style.color = hikeProb >= 50 ? '#fb923c' : 'var(--cyan)';
-    }
-    if (fedSubEl) {
-      const impliedTxt = Number.isFinite(nextM.implied_rate) ? `${nextM.implied_rate.toFixed(2)}%` : '--';
-      fedSubEl.textContent = `隱含利率 ${impliedTxt} ｜ 降息 ${cutProb.toFixed(1)}%`;
-    }
-  }
-
-  // 4. VIX Risk Light KPI
-  const vix = d.macro?.vix;
-  const vixEl = document.getElementById('pulse-vix');
-  const vixSubEl = document.getElementById('pulse-vix-sub');
-  if (vix && Number.isFinite(vix.value)) {
-    const v = vix.value;
-    const lamp = v >= 30 ? 'red' : v >= 20 ? 'yellow' : 'green';
-    const desc = v >= 30 ? '高度恐慌・警戒' : v >= 20 ? '波動偏高・留意' : '低波平穩・安全';
-    if (vixEl) vixEl.textContent = v.toFixed(2);
-    if (vixSubEl) vixSubEl.innerHTML = `<span class="lamp ${lamp}"></span><span>${desc}</span>`;
-  }
-
   renderHomeNews(d);
+  renderVipFeed(d);
 }
 
 let FEATURED_TIMER = null;
@@ -3344,6 +3394,14 @@ function mergeLiveData(data, live) {
     data.news = live.news_patch;
   }
 
+  // 4.65 Merge live home_markets_patch & vip_patch
+  if (Array.isArray(live.home_markets_patch) && live.home_markets_patch.length > 0) {
+    data.home_markets = live.home_markets_patch;
+  }
+  if (Array.isArray(live.vip_patch) && live.vip_patch.length > 0) {
+    data.vip_feed = live.vip_patch;
+  }
+
   // 4.7 Merge live fear_crypto_patch (crypto F&G, majors, ETF quotes)
   const fcp = live.fear_crypto_patch;
   if (fcp && typeof fcp === 'object') {
@@ -3613,14 +3671,8 @@ function bindEvents() {
     });
   });
 
-  // Homepage interactive jump cards & chips
-  document.querySelectorAll('#sec-home .portal-chip[data-jump]').forEach((chip) => {
-    chip.addEventListener('click', (e) => {
-      e.stopPropagation();
-      switchPage(chip.dataset.jump, true);
-    });
-  });
-  document.querySelectorAll('#sec-home .pulse-card[data-jump], #sec-home .portal-card[data-jump]').forEach((card) => {
+  // Homepage interactive jump cards
+  document.querySelectorAll('#sec-home .mkt-spark-card[data-jump]').forEach((card) => {
     card.addEventListener('click', () => {
       switchPage(card.dataset.jump, true);
     });
@@ -3629,6 +3681,17 @@ function bindEvents() {
         e.preventDefault();
         switchPage(card.dataset.jump, true);
       }
+    });
+  });
+
+  // Homepage VIP feed filter pills
+  document.querySelectorAll('#vip-filter-btns .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      STATE.vipCat = btn.dataset.vipCat || 'all';
+      document.querySelectorAll('#vip-filter-btns .seg-btn').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+      });
+      if (RAW_DATA) renderVipFeed(RAW_DATA);
     });
   });
 
