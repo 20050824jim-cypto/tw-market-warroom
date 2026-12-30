@@ -16,6 +16,8 @@ let yBounds = [null, null, null];
 const STATE = {
   page: 'home',        // home | bottom | institutional | futures | cbc | macro | fed
   newsCat: 'all',      // all | 台股 | 美股總經
+  featuredIdx: 0,      // active slide index in Featured News Carousel
+  stripPage: 0,        // active page index in 2-col News Strip
   series: 'total',     // foreign | trust | dealer_total | total
   gran: 'day',         // day | week | month
   range: 132,          // number of daily bars before aggregation
@@ -2788,53 +2790,339 @@ function renderHome(d) {
   renderHomeNews(d);
 }
 
-function renderHomeNews(d) {
-  const listEl = document.getElementById('home-news-list');
-  const metaEl = document.getElementById('home-news-meta');
-  if (!listEl) return;
+let FEATURED_TIMER = null;
+let STRIP_TIMER = null;
+let FEATURED_PAUSED = false;
+let STRIP_PAUSED = false;
 
-  const allItems = Array.isArray(d?.news) ? d.news : [];
-  const filtered = STATE.newsCat === 'all'
-    ? allItems
-    : allItems.filter((it) => it.category === STATE.newsCat);
+function formatNewsDate(isoStr) {
+  if (!isoStr) return '';
+  const ts = Date.parse(isoStr);
+  if (!Number.isFinite(ts)) return '';
+  return new Date(ts).toLocaleString('zh-TW', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
 
-  if (metaEl) {
-    metaEl.textContent = allItems.length > 0
-      ? `即時彙整 ${allItems.length} 則台美股與總經重點快訊`
-      : '即時彙整台股與美股總經重點快訊';
+function calcNextFedHikeProb(fed) {
+  if (!fed || !Array.isArray(fed.meetings) || fed.meetings.length === 0) return null;
+  const nextM = fed.meetings[0];
+  const curLow = Array.isArray(fed.current_range_bps) ? fed.current_range_bps[0] : 400;
+  let hikeProb = 0;
+  for (const [bKey, pVal] of Object.entries(nextM.probs || {})) {
+    const bLow = parseInt(String(bKey).split('-')[0], 10);
+    if (Number.isFinite(bLow) && bLow > curLow) {
+      hikeProb += Number(pVal) || 0;
+    }
   }
+  return hikeProb;
+}
 
-  if (filtered.length === 0) {
-    listEl.innerHTML = `<div class="news-empty">${allItems.length === 0 ? '目前暫無財經新聞資料，請稍後點擊右上角重新讀取。' : '此分類目前沒有最新新聞。'}</div>`;
+function renderMarketMarquee(d) {
+  const trackEl = document.getElementById('market-marquee-track');
+  if (!trackEl || !d) return;
+
+  const s = d.institutional_summary || {};
+  const f = d.futures_chips || {};
+  const m = d.macro || {};
+  const fed = d.rates?.fed;
+  const tw = d.rates?.taiwan;
+  const taiexVal = s.taiex ?? d.technicals?.close;
+  const fedHikeProb = calcNextFedHikeProb(fed);
+
+  const items = [
+    {
+      name: '加權指數',
+      val: Number.isFinite(taiexVal) ? taiexVal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '--',
+      chg: Number.isFinite(s.taiex_change) ? fmtSigned(s.taiex_change, 2) : null,
+      cls: valClass(s.taiex_change),
+      jump: 'institutional',
+    },
+    {
+      name: '外資期貨淨空單',
+      val: Number.isFinite(f.tx_foreign_net) ? `${fmtInt(f.tx_foreign_net)} 口` : '--',
+      chg: Number.isFinite(f.tx_foreign_net) ? (f.tx_foreign_net <= -70000 ? '避險偏高' : '避險收斂') : null,
+      cls: valClass(f.tx_foreign_net),
+      jump: 'futures',
+    },
+    {
+      name: '小台散戶多空比',
+      val: Number.isFinite(f.mtx_retail_ratio) ? fmtSigned(f.mtx_retail_ratio, 2, '%') : '--',
+      chg: Number.isFinite(f.mtx_retail_ratio) ? (f.mtx_retail_ratio >= 15 ? '散戶偏多' : f.mtx_retail_ratio <= 0 ? '散戶翻空' : '中性') : null,
+      cls: Number.isFinite(f.mtx_retail_ratio) ? (f.mtx_retail_ratio <= 0 ? 'pos' : 'neg') : 'neutral',
+      jump: 'futures',
+    },
+    {
+      name: 'VIX',
+      val: Number.isFinite(m.vix?.value) ? m.vix.value.toFixed(2) : '--',
+      chg: Number.isFinite(m.vix?.change_pct) ? fmtSigned(m.vix.change_pct, 2, '%') : null,
+      cls: valClass(m.vix?.change_pct),
+      jump: 'macro',
+    },
+    {
+      name: '美債 10Y',
+      val: Number.isFinite(m.us10y?.value) ? `${m.us10y.value.toFixed(2)}%` : '--',
+      chg: Number.isFinite(m.us10y?.change_pct) ? fmtSigned(m.us10y.change_pct, 2, '%') : null,
+      cls: valClass(m.us10y?.change_pct),
+      jump: 'macro',
+    },
+    {
+      name: '美元指數 DXY',
+      val: Number.isFinite(m.dxy?.value) ? m.dxy.value.toFixed(2) : '--',
+      chg: Number.isFinite(m.dxy?.change_pct) ? fmtSigned(m.dxy.change_pct, 2, '%') : null,
+      cls: valClass(m.dxy?.change_pct),
+      jump: 'macro',
+    },
+    {
+      name: '美元/台幣',
+      val: Number.isFinite(m.usdtwd?.value) ? m.usdtwd.value.toFixed(2) : '--',
+      chg: Number.isFinite(m.usdtwd?.change_pct) ? fmtSigned(m.usdtwd.change_pct, 2, '%') : null,
+      cls: valClass(m.usdtwd?.change_pct),
+      jump: 'macro',
+    },
+    {
+      name: '費半 SOX',
+      val: Number.isFinite(m.sox?.value) ? m.sox.value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '--',
+      chg: Number.isFinite(m.sox?.change_pct) ? fmtSigned(m.sox.change_pct, 2, '%') : null,
+      cls: valClass(m.sox?.change_pct),
+      jump: 'macro',
+    },
+    {
+      name: '台積電 ADR',
+      val: Number.isFinite(m.tsm?.value) ? `$${m.tsm.value.toFixed(2)}` : '--',
+      chg: Number.isFinite(m.tsm?.change_pct) ? fmtSigned(m.tsm.change_pct, 2, '%') : null,
+      cls: valClass(m.tsm?.change_pct),
+      jump: 'macro',
+    },
+    {
+      name: '黃金',
+      val: Number.isFinite(m.gold?.value) ? `$${m.gold.value.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}` : '--',
+      chg: Number.isFinite(m.gold?.change_pct) ? fmtSigned(m.gold.change_pct, 2, '%') : null,
+      cls: valClass(m.gold?.change_pct),
+      jump: 'macro',
+    },
+    {
+      name: 'Fed 1月升息機率',
+      val: Number.isFinite(fedHikeProb) ? `${fedHikeProb.toFixed(1)}%` : '--',
+      chg: fed?.current_range_label ? `現 ${fed.current_range_label}` : null,
+      cls: 'neutral',
+      jump: 'fed',
+    },
+    {
+      name: '台灣重貼現率',
+      val: Number.isFinite(tw?.current_rate) ? `${tw.current_rate.toFixed(3)}%` : '--',
+      chg: Number.isFinite(tw?.us_tw_spread) ? `美台利差 +${tw.us_tw_spread}bp` : null,
+      cls: 'neutral',
+      jump: 'cbc',
+    },
+  ];
+
+  const renderGroup = () =>
+    items
+      .map(
+        (it) => `
+        <div class="marquee-item" data-jump="${it.jump}" title="點擊前往對應戰情室">
+          <span class="marquee-name">${escapeHtml(it.name)}</span>
+          <span class="marquee-val mono">${escapeHtml(it.val)}</span>
+          ${it.chg ? `<span class="marquee-chg mono ${it.cls || 'neutral'}">${escapeHtml(it.chg)}</span>` : ''}
+        </div>`
+      )
+      .join('');
+
+  // Duplicate track for seamless infinite CSS loop (-50%)
+  trackEl.innerHTML = renderGroup() + renderGroup();
+
+  trackEl.querySelectorAll('.marquee-item[data-jump]').forEach((el) => {
+    el.addEventListener('click', () => {
+      switchPage(el.dataset.jump, true);
+    });
+  });
+}
+
+function getFeaturedNewsList(d) {
+  const all = Array.isArray(d?.news) ? d.news : [];
+  const withCover = all.filter((it) => it && it.cover);
+  const pool = withCover.length >= 3 ? withCover : all;
+  return pool.slice(0, 6);
+}
+
+function getFilteredStripNews(d) {
+  const all = Array.isArray(d?.news) ? d.news : [];
+  return STATE.newsCat === 'all' ? all : all.filter((it) => it.category === STATE.newsCat);
+}
+
+function renderFeaturedSlide(d) {
+  const stageEl = document.getElementById('featured-slide-stage');
+  const dotsEl = document.getElementById('featured-dots');
+  const counterEl = document.getElementById('featured-counter');
+  if (!stageEl) return;
+
+  const list = getFeaturedNewsList(d);
+  if (list.length === 0) {
+    stageEl.innerHTML = '<div class="news-empty">目前暫無熱門財經新聞，請稍後點擊右上角重新讀取。</div>';
+    if (dotsEl) dotsEl.innerHTML = '';
+    if (counterEl) counterEl.textContent = '0 / 0';
     return;
   }
 
-  listEl.innerHTML = filtered
+  STATE.featuredIdx = ((STATE.featuredIdx % list.length) + list.length) % list.length;
+  const it = list[STATE.featuredIdx];
+  const safeUrl = /^https?:\/\//i.test(it.url || '') ? it.url : '#';
+  const cat = it.category || '財經';
+  const catCls = cat === '台股' ? 'tw' : 'us';
+  const relTime = formatRelativeTime(it.published_at);
+  const dateTxt = formatNewsDate(it.published_at);
+  const safeCover = /^https?:\/\//i.test(it.cover || '') ? it.cover : null;
+
+  stageEl.innerHTML = `
+    <a class="featured-slide" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">
+      <div class="featured-bg-fallback"></div>
+      ${safeCover ? `<img class="featured-bg-img" src="${escapeHtml(safeCover)}" alt="${escapeHtml(it.title)}" loading="lazy" onerror="this.remove()" />` : ''}
+      <div class="featured-overlay"></div>
+      <div class="featured-content">
+        <div class="featured-badges">
+          <span class="featured-hot-badge">FEATURED</span>
+          <span class="news-cat-pill ${catCls}">${escapeHtml(cat)}</span>
+        </div>
+        <h3 class="featured-headline">${escapeHtml(it.title)}</h3>
+        ${it.summary ? `<p class="featured-summary">${escapeHtml(it.summary)}</p>` : ''}
+        <div class="featured-meta mono">
+          <span>${escapeHtml(it.source || '財經快訊')}</span>
+          ${dateTxt ? `<span>· ${escapeHtml(dateTxt)}</span>` : ''}
+          ${relTime ? `<span>(${escapeHtml(relTime)})</span>` : ''}
+          <span class="featured-readmore">閱讀全文 ↗</span>
+        </div>
+      </div>
+    </a>
+  `;
+
+  if (counterEl) {
+    counterEl.textContent = `${STATE.featuredIdx + 1} / ${list.length}`;
+  }
+
+  if (dotsEl) {
+    dotsEl.innerHTML = list
+      .map(
+        (_, idx) =>
+          `<button type="button" class="carousel-dot ${idx === STATE.featuredIdx ? 'active' : ''}" data-fidx="${idx}" aria-label="第 ${idx + 1} 則新聞"></button>`
+      )
+      .join('');
+    dotsEl.querySelectorAll('.carousel-dot').forEach((dot) => {
+      dot.addEventListener('click', (e) => {
+        e.stopPropagation();
+        STATE.featuredIdx = Number(dot.dataset.fidx) || 0;
+        renderFeaturedSlide(RAW_DATA);
+        restartNewsTimers();
+      });
+    });
+  }
+}
+
+function renderNewsStripPage(d) {
+  const stripEl = document.getElementById('home-news-strip');
+  const dotsEl = document.getElementById('news-strip-dots');
+  if (!stripEl) return;
+
+  const filtered = getFilteredStripNews(d);
+  if (filtered.length === 0) {
+    stripEl.innerHTML = '<div class="news-empty">此分類目前沒有最新財經快訊。</div>';
+    if (dotsEl) dotsEl.innerHTML = '';
+    return;
+  }
+
+  const perPage = 2;
+  const totalPages = Math.max(1, Math.ceil(filtered.length / perPage));
+  STATE.stripPage = ((STATE.stripPage % totalPages) + totalPages) % totalPages;
+  const start = STATE.stripPage * perPage;
+  const slice = filtered.slice(start, start + perPage);
+
+  stripEl.innerHTML = slice
     .map((it) => {
       const safeUrl = /^https?:\/\//i.test(it.url || '') ? it.url : '#';
       const cat = it.category || '財經';
       const catCls = cat === '台股' ? 'tw' : 'us';
       const relTime = formatRelativeTime(it.published_at);
+      const safeCover = /^https?:\/\//i.test(it.cover || '') ? it.cover : null;
       return `
-        <a class="news-item" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">
-          <div class="news-item-left">
-            <span class="news-cat-pill ${catCls}">${escapeHtml(cat)}</span>
-            <span class="news-title">${escapeHtml(it.title)}</span>
+        <a class="strip-news-card" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">
+          <div class="strip-thumb-wrap">
+            <div class="strip-thumb-fallback">S</div>
+            ${safeCover ? `<img class="strip-thumb-img" src="${escapeHtml(safeCover)}" alt="" loading="lazy" onerror="this.remove()" />` : ''}
           </div>
-          <div class="news-item-right mono">
-            <span>${escapeHtml(it.source || '財經快訊')}</span>
-            ${relTime ? `<span>· ${escapeHtml(relTime)}</span>` : ''}
-            <span class="news-ext">↗</span>
+          <div class="strip-card-body">
+            <div class="strip-card-top">
+              <span class="news-cat-pill ${catCls}">${escapeHtml(cat)}</span>
+              <span class="news-ext mono">↗</span>
+            </div>
+            <div class="strip-card-title">${escapeHtml(it.title)}</div>
+            ${it.summary ? `<div class="strip-card-summary">${escapeHtml(it.summary)}</div>` : ''}
+            <div class="strip-card-meta mono">
+              <span>${escapeHtml(it.source || '財經快訊')}</span>
+              <span>${escapeHtml(relTime || formatNewsDate(it.published_at))}</span>
+            </div>
           </div>
         </a>`;
     })
     .join('');
+
+  if (dotsEl) {
+    dotsEl.innerHTML = Array.from({ length: totalPages }, (_, idx) =>
+      `<button type="button" class="strip-dot ${idx === STATE.stripPage ? 'active' : ''}" data-spage="${idx}" aria-label="第 ${idx + 1} 頁"></button>`
+    ).join('');
+    dotsEl.querySelectorAll('.strip-dot').forEach((dot) => {
+      dot.addEventListener('click', () => {
+        STATE.stripPage = Number(dot.dataset.spage) || 0;
+        renderNewsStripPage(RAW_DATA);
+        restartNewsTimers();
+      });
+    });
+  }
+}
+
+function restartNewsTimers() {
+  if (FEATURED_TIMER) clearInterval(FEATURED_TIMER);
+  if (STRIP_TIMER) clearInterval(STRIP_TIMER);
+
+  FEATURED_TIMER = setInterval(() => {
+    if (!RAW_DATA || STATE.page !== 'home' || FEATURED_PAUSED) return;
+    const list = getFeaturedNewsList(RAW_DATA);
+    if (list.length <= 1) return;
+    STATE.featuredIdx = (STATE.featuredIdx + 1) % list.length;
+    renderFeaturedSlide(RAW_DATA);
+  }, 6000);
+
+  STRIP_TIMER = setInterval(() => {
+    if (!RAW_DATA || STATE.page !== 'home' || STRIP_PAUSED) return;
+    const list = getFilteredStripNews(RAW_DATA);
+    const totalPages = Math.ceil(list.length / 2);
+    if (totalPages <= 1) return;
+    STATE.stripPage = (STATE.stripPage + 1) % totalPages;
+    renderNewsStripPage(RAW_DATA);
+  }, 7000);
+}
+
+function renderHomeNews(d) {
+  const metaEl = document.getElementById('home-news-meta');
+  const allItems = Array.isArray(d?.news) ? d.news : [];
+  if (metaEl) {
+    metaEl.textContent = allItems.length > 0
+      ? `即時彙整 ${allItems.length} 則台美股與總經重點快訊`
+      : '即時彙整台股與美股總經重點快訊';
+  }
+  renderFeaturedSlide(d);
+  renderNewsStripPage(d);
+  restartNewsTimers();
 }
 
 function renderAll() {
   if (!RAW_DATA) return;
   const upd = new Date(RAW_DATA.updated_at).toLocaleString('zh-TW', { hour12: false });
   document.getElementById('data-date-badge').textContent = `資料基準：${RAW_DATA.data_date} ｜ 同步：${upd}`;
+  renderMarketMarquee(RAW_DATA);
   renderHome(RAW_DATA);
   renderSection1(RAW_DATA);
   renderKpiCards(RAW_DATA);
@@ -3303,16 +3591,70 @@ function bindEvents() {
     });
   });
 
-  // Homepage news filter pills
+  // Homepage news filter pills & carousel/strip controls
   document.querySelectorAll('#news-filter-btns .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       STATE.newsCat = btn.dataset.newsCat || 'all';
+      STATE.stripPage = 0;
       document.querySelectorAll('#news-filter-btns .seg-btn').forEach((b) => {
         b.classList.toggle('active', b === btn);
       });
-      if (RAW_DATA) renderHomeNews(RAW_DATA);
+      if (RAW_DATA) {
+        renderNewsStripPage(RAW_DATA);
+        restartNewsTimers();
+      }
     });
   });
+
+  const featuredCarousel = document.getElementById('featured-carousel');
+  if (featuredCarousel) {
+    featuredCarousel.addEventListener('mouseenter', () => { FEATURED_PAUSED = true; });
+    featuredCarousel.addEventListener('mouseleave', () => { FEATURED_PAUSED = false; });
+  }
+  const featuredPrev = document.getElementById('featured-prev');
+  const featuredNext = document.getElementById('featured-next');
+  if (featuredPrev) {
+    featuredPrev.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!RAW_DATA) return;
+      STATE.featuredIdx -= 1;
+      renderFeaturedSlide(RAW_DATA);
+      restartNewsTimers();
+    });
+  }
+  if (featuredNext) {
+    featuredNext.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!RAW_DATA) return;
+      STATE.featuredIdx += 1;
+      renderFeaturedSlide(RAW_DATA);
+      restartNewsTimers();
+    });
+  }
+
+  const stripCard = document.getElementById('news-strip-card');
+  if (stripCard) {
+    stripCard.addEventListener('mouseenter', () => { STRIP_PAUSED = true; });
+    stripCard.addEventListener('mouseleave', () => { STRIP_PAUSED = false; });
+  }
+  const stripPrev = document.getElementById('strip-prev');
+  const stripNext = document.getElementById('strip-next');
+  if (stripPrev) {
+    stripPrev.addEventListener('click', () => {
+      if (!RAW_DATA) return;
+      STATE.stripPage -= 1;
+      renderNewsStripPage(RAW_DATA);
+      restartNewsTimers();
+    });
+  }
+  if (stripNext) {
+    stripNext.addEventListener('click', () => {
+      if (!RAW_DATA) return;
+      STATE.stripPage += 1;
+      renderNewsStripPage(RAW_DATA);
+      restartNewsTimers();
+    });
+  }
 
   window.addEventListener('hashchange', () => {
     const h = window.location.hash.replace('#', '');
