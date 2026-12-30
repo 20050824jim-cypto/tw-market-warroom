@@ -32,6 +32,7 @@ const STATE = {
   macroKey: 'vix',     // active indicator on #macro chart
   macroRange: '6M',    // 1M | 3M | 6M | 1Y | ALL
   fgRange: 0,          // 0 = ALL | 90 | 180 | 250 | 750 | 1250
+  btcEtfFlowMode: '30d', // 30d | 1y | all | aum
   fomcMeetingIdx: 0,   // selected meeting index on #fed
   cbcMeetingIdx: 0,    // selected quarter index on #cbc
   fedTab: 'current',   // current | compare | probabilities | aggregated | historical | downloads | prior_hikes | dot_chart | dot_table
@@ -3862,6 +3863,14 @@ function bindEvents() {
     });
   });
 
+  document.querySelectorAll('#btc-etf-flow-btns .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      STATE.btcEtfFlowMode = b.dataset.etfflow || '30d';
+      document.querySelectorAll('#btc-etf-flow-btns .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+      if (RAW_DATA) drawBtcEtfFlowChart(RAW_DATA);
+    });
+  });
+
   document.querySelectorAll('#fed-sidebar .fed-nav-item').forEach((btn) => {
     btn.addEventListener('click', () => {
       switchFedTab(btn.dataset.fedtab);
@@ -4216,7 +4225,10 @@ function renderFearCrypto(d) {
 
 function renderFearCryptoCharts(d, page) {
   if (page === 'fear') drawFearCharts(d);
-  if (page === 'crypto-etf') drawCryptoBtcChart(d);
+  if (page === 'crypto-etf') {
+    drawBtcEtfFlowChart(d);
+    drawCryptoBtcChart(d);
+  }
   if (page === 'crypto-score') drawCryptoScoreCharts(d);
 }
 
@@ -4329,6 +4341,52 @@ function renderCryptoHtml(d) {
     }).join('') : '<div class="card"><div class="card-note">加密貨幣資料更新中，請稍後重新讀取。</div></div>';
   }
 
+  // CoinGlass-style Bitcoin Spot ETF KPIs & 11-ETF Full Table
+  const fl = c.btc_etf_flows;
+  if (fl) {
+    const fmtM = (v) => (Number.isFinite(v) ? `${v >= 0 ? '+' : '-'}$${Math.abs(v).toLocaleString('en-US', { maximumFractionDigits: 1 })}M` : '--');
+    const dayEl = document.getElementById('etf-kpi-day');
+    const daySub = document.getElementById('etf-kpi-day-sub');
+    if (dayEl) {
+      dayEl.textContent = fmtM(fl.latest_netflow_m);
+      dayEl.className = `v mono ${valClass(fl.latest_netflow_m)}`;
+    }
+    if (daySub) daySub.textContent = fl.latest_date ? `資料日期：${fl.latest_date}` : '';
+    const d5El = document.getElementById('etf-kpi-5d');
+    const d30El = document.getElementById('etf-kpi-30d');
+    if (d5El) {
+      d5El.textContent = fmtM(fl.sum_5d_m);
+      d5El.className = `v mono ${valClass(fl.sum_5d_m)}`;
+    }
+    if (d30El) d30El.textContent = `近 30 日：${fmtM(fl.sum_30d_m)}`;
+    const cumEl = document.getElementById('etf-kpi-cum');
+    if (cumEl) {
+      cumEl.textContent = Number.isFinite(fl.cum_netflow_b) ? `${fl.cum_netflow_b >= 0 ? '+' : '-'}$${Math.abs(fl.cum_netflow_b).toFixed(2)}B` : '--';
+      cumEl.className = `v mono ${valClass(fl.cum_netflow_b)}`;
+    }
+    const aumEl = document.getElementById('etf-kpi-aum');
+    const ibitEl = document.getElementById('etf-kpi-ibit');
+    if (aumEl) aumEl.textContent = Number.isFinite(fl.total_aum_b) ? `$${fl.total_aum_b.toFixed(2)}B` : '--';
+    if (ibitEl) ibitEl.textContent = Number.isFinite(fl.ibit_share_pct) ? `貝萊德 IBIT 市佔率：${fl.ibit_share_pct}%` : '';
+
+    const fullTb = document.querySelector('#btc-spot-etf-full-table tbody');
+    if (fullTb) {
+      const sl = Array.isArray(fl.spot_list) ? fl.spot_list : [];
+      fullTb.innerHTML = sl.length ? sl.map((x) => {
+        const prem = numOrNull(x.premium_pct);
+        return `<tr>
+          <td><b>${escapeHtml(x.ticker)}</b><div class="card-note">${escapeHtml(x.name || '')}</div></td>
+          <td class="mono">$${Number(x.aum_m || 0).toLocaleString('en-US', { maximumFractionDigits: 1 })}M</td>
+          <td class="mono">${x.share_pct != null ? x.share_pct.toFixed(1) + '%' : '--'}</td>
+          <td class="mono">${x.price != null ? '$' + x.price.toFixed(2) : '--'}</td>
+          <td class="mono ${valClass(prem)}">${prem != null ? (prem >= 0 ? '+' : '') + prem.toFixed(2) + '%' : '--'}</td>
+          <td class="mono">${x.vol_m != null ? '$' + x.vol_m.toLocaleString('en-US', { maximumFractionDigits: 1 }) + 'M' : '--'}</td>
+          <td class="mono">${x.fee_pct != null ? x.fee_pct.toFixed(2) + '%' : '--'}</td>
+        </tr>`;
+      }).join('') : '<tr><td colspan="7">資料更新中</td></tr>';
+    }
+  }
+
   const tb = document.querySelector('#crypto-etf-table tbody');
   if (tb) {
     const etfs = cryptoEtfs(c);
@@ -4383,6 +4441,89 @@ function renderCryptoHtml(d) {
         </tbody></table></div>`;
     }).join('');
   }
+}
+
+function drawBtcEtfFlowChart(d) {
+  const ch = fcChart('btc-etf-flow-chart');
+  if (!ch) return;
+  const fl = d?.crypto?.btc_etf_flows;
+  if (!fl) { ch.clear(); return; }
+  const mode = STATE.btcEtfFlowMode || '30d';
+  const colors = getColors();
+  const metaEl = document.getElementById('btc-etf-flow-meta');
+
+  if (mode === 'aum') {
+    const rows = fl.aum_all || [];
+    if (!rows.length) { ch.clear(); return; }
+    if (metaEl) metaEl.textContent = `2024–至今 美國現貨 BTC ETF 總資產規模 AUM（左軸：$B 億美元 ／ 右軸：BTC 價格）`;
+    ch.setOption({
+      animation: false,
+      backgroundColor: 'transparent',
+      textStyle: { color: '#8b97ad' },
+      legend: { top: 0, textStyle: { color: '#c9d2e3' } },
+      tooltip: { trigger: 'axis', backgroundColor: '#121722', borderColor: '#222b3d', textStyle: { color: '#e8edf5' } },
+      grid: { left: 60, right: 64, top: 40, bottom: 56 },
+      dataZoom: [{ type: 'inside' }, { type: 'slider', height: 18, bottom: 8, borderColor: '#222b3d', textStyle: { color: '#8b97ad' } }],
+      xAxis: { type: 'category', data: rows.map((r) => r.date), axisLine: { lineStyle: { color: '#222b3d' } }, axisLabel: { color: '#8b97ad' } },
+      yAxis: [
+        { type: 'value', scale: true, splitLine: { lineStyle: { color: '#1b2333' } }, axisLabel: { color: '#8b97ad', formatter: (v) => `$${v}B` } },
+        { type: 'value', scale: true, splitLine: { show: false }, axisLabel: { color: '#8b97ad', formatter: (v) => '$' + (v / 1000).toFixed(0) + 'k' } },
+      ],
+      series: [
+        { name: 'ETF 總資產 AUM ($B)', type: 'line', data: rows.map((r) => r.aum_b), showSymbol: false, lineStyle: { color: '#38bdf8', width: 2 }, areaStyle: { color: 'rgba(56,189,248,0.16)' } },
+        { name: 'BTC 價格', type: 'line', yAxisIndex: 1, data: rows.map((r) => r.btc_price), showSymbol: false, lineStyle: { color: '#f5c451', width: 2 } },
+      ],
+    }, true);
+    return;
+  }
+
+  const rows = mode === '1y' ? (fl.flow_1y || []) : mode === 'all' ? (fl.flow_all || []) : (fl.flow_30d || []);
+  if (!rows.length) { ch.clear(); return; }
+  const modeLabel = mode === '1y' ? '近 1 年每週淨流入' : mode === 'all' ? '2024 上市以來每月淨流入' : '近 30 日每日淨流入';
+  if (metaEl) metaEl.textContent = `${modeLabel}（左軸：淨流入／流出 $M 百萬美元 ／ 右軸：BTC 價格）`;
+
+  ch.setOption({
+    animation: false,
+    backgroundColor: 'transparent',
+    textStyle: { color: '#8b97ad' },
+    legend: { top: 0, textStyle: { color: '#c9d2e3' } },
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: '#121722',
+      borderColor: '#222b3d',
+      textStyle: { color: '#e8edf5' },
+      formatter: (params) => {
+        if (!params?.length) return '';
+        const dt = params[0].axisValue;
+        const lines = [`<div class="mono" style="margin-bottom:4px;color:#8b97ad">${escapeHtml(dt)}</div>`];
+        for (const p of params) {
+          const val = Number(p.value);
+          if (!Number.isFinite(val)) continue;
+          const txt = p.seriesName.includes('BTC')
+            ? `$${Math.round(val).toLocaleString('en-US')}`
+            : `${val >= 0 ? '+' : '-'}$${Math.abs(val).toLocaleString('en-US', { maximumFractionDigits: 1 })}M`;
+          lines.push(`<div>${p.marker} ${escapeHtml(p.seriesName)}: <b class="mono">${txt}</b></div>`);
+        }
+        return lines.join('');
+      },
+    },
+    grid: { left: 66, right: 64, top: 40, bottom: 56 },
+    dataZoom: [{ type: 'inside' }, { type: 'slider', height: 18, bottom: 8, borderColor: '#222b3d', textStyle: { color: '#8b97ad' } }],
+    xAxis: { type: 'category', data: rows.map((r) => r.date), axisLine: { lineStyle: { color: '#222b3d' } }, axisLabel: { color: '#8b97ad' } },
+    yAxis: [
+      { type: 'value', splitLine: { lineStyle: { color: '#1b2333' } }, axisLabel: { color: '#8b97ad', formatter: (v) => `${v >= 0 ? '' : '-'}$${Math.abs(v)}M` } },
+      { type: 'value', scale: true, splitLine: { show: false }, axisLabel: { color: '#8b97ad', formatter: (v) => '$' + (v / 1000).toFixed(0) + 'k' } },
+    ],
+    series: [
+      {
+        name: 'ETF 總淨流入 ($M)',
+        type: 'bar',
+        barMaxWidth: 26,
+        data: rows.map((r) => ({ value: r.netflow_m, itemStyle: { color: r.netflow_m >= 0 ? colors.pos : colors.neg, borderRadius: r.netflow_m >= 0 ? [3, 3, 0, 0] : [0, 0, 3, 3] } })),
+      },
+      { name: 'BTC 價格', type: 'line', yAxisIndex: 1, data: rows.map((r) => r.btc_price), showSymbol: false, lineStyle: { color: '#f5c451', width: 2 } },
+    ],
+  }, true);
 }
 
 function drawCryptoBtcChart(d) {
