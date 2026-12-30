@@ -537,6 +537,73 @@ function buildRatesPatch(zqResults) {
   };
 }
 
+// ===== Fear & Crypto patch (compact, <6s budget) =====
+async function yahooQuoteCompact(symbol, range = '1mo') {
+  const j = await fetchJSON(
+    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=1d`,
+    4000
+  );
+  const r = j?.chart?.result?.[0];
+  const closes = r?.indicators?.quote?.[0]?.close || [];
+  const vols = r?.indicators?.quote?.[0]?.volume || [];
+  const rows = [];
+  (r?.timestamp || []).forEach((t, i) => {
+    if (Number.isFinite(closes[i])) rows.push({ date: new Date(t * 1000).toISOString().slice(0, 10), close: closes[i], volume: vols[i] ?? null });
+  });
+  if (rows.length < 2) throw new Error('no data ' + symbol);
+  return rows;
+}
+
+async function buildFearCryptoPatch() {
+  const majors = [['BTC', 'BTC-USD'], ['ETH', 'ETH-USD'], ['SOL', 'SOL-USD']];
+  const etfs = [['IBIT', 'BTC'], ['FBTC', 'BTC'], ['ARKB', 'BTC'], ['GBTC', 'BTC'], ['ETHA', 'ETH'], ['FETH', 'ETH']];
+  const [fngRes, ...rest] = await Promise.allSettled([
+    fetchJSON('https://api.alternative.me/fng/?limit=2', 4000),
+    ...majors.map(([, y]) => yahooQuoteCompact(y)),
+    ...etfs.map(([t]) => yahooQuoteCompact(t)),
+  ]);
+  const label = (s) => (s < 20 ? '極度恐慌' : s < 40 ? '恐慌' : s < 60 ? '中立' : s < 80 ? '貪婪' : '極度貪婪');
+  let crypto_fng = null;
+  const d0 = fngRes.status === 'fulfilled' ? fngRes.value?.data?.[0] : null;
+  if (d0 && Number.isFinite(Number(d0.value))) {
+    const s = Number(d0.value);
+    crypto_fng = {
+      score: s,
+      label: label(s),
+      label_en: d0.value_classification,
+      updated: new Date(Number(d0.timestamp) * 1000).toISOString().slice(0, 10),
+      prev_score: fngRes.value.data[1] ? Number(fngRes.value.data[1].value) : null,
+    };
+  }
+  const prices = {};
+  majors.forEach(([sym], i) => {
+    const r = rest[i];
+    if (r.status !== 'fulfilled') return;
+    const rows = r.value;
+    const p = rows[rows.length - 1].close;
+    const pv = rows[rows.length - 2].close;
+    prices[sym] = { price: round(p, p < 10 ? 3 : 2), change_24h_pct: round(((p - pv) / pv) * 100, 2), date: rows[rows.length - 1].date };
+  });
+  const etf_quotes = [];
+  etfs.forEach(([ticker, asset], i) => {
+    const r = rest[majors.length + i];
+    if (r.status !== 'fulfilled') return;
+    const rows = r.value;
+    const n = rows.length;
+    const p = rows[n - 1].close;
+    const chg = (k) => { const b = rows[Math.max(0, n - 1 - k)].close; return round(((p - b) / b) * 100, 2); };
+    const v = rows[n - 1].volume;
+    etf_quotes.push({ ticker, asset, price: round(p, 2), change_1d_pct: chg(1), change_5d_pct: chg(5), change_20d_pct: chg(20), volume: v, dollar_vol_m: v ? round((v * p) / 1e6, 1) : null, date: rows[n - 1].date });
+  });
+  if (!crypto_fng && !Object.keys(prices).length && !etf_quotes.length) return null;
+  const eb = prices.BTC && prices.ETH ? round(prices.ETH.price / prices.BTC.price, 5) : null;
+  return { crypto_fng, prices, eth_btc_ratio: eb, etf_quotes };
+}
+
+function withTimeout(promise, ms) {
+  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+}
+
 function isFreshRequest(req) {
   if (req?.query?.fresh === '1') return true;
   if (typeof req?.url === 'string' && req.url.includes('?')) {
@@ -575,6 +642,7 @@ export default async function handler(req, res) {
     tsmRes,
     goldRes,
     newsRes,
+    fearCryptoRes,
     ...restResults
   ] = await Promise.allSettled([
     fetchYahooSeries('^TWII', '1mo', '1d', true),
@@ -608,6 +676,7 @@ export default async function handler(req, res) {
     fetchYahooSeries('TSM', '5d', '1d'),
     fetchYahooSeries('GC=F', '5d', '1d'),
     fetchFinancialNews(),
+    withTimeout(buildFearCryptoPatch(), 5500),
     ...bfiPromises,
     ...zqPromises,
   ]);
@@ -773,6 +842,8 @@ export default async function handler(req, res) {
       ? newsRes.value
       : null;
 
+  const fear_crypto_patch = fearCryptoRes.status === 'fulfilled' ? fearCryptoRes.value : null;
+
   // 6. Headers & JSON response
   const cacheControl = isFreshRequest(req)
     ? 'no-store'
@@ -789,5 +860,6 @@ export default async function handler(req, res) {
     macro_patch,
     rates_patch,
     news_patch,
+    fear_crypto_patch,
   });
 }
