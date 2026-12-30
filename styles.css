@@ -537,8 +537,8 @@ body {
   margin-bottom: 18px;
 }
 .home-hero-compact .home-brand-headline {
-  font-size: 30px;
-  margin-bottom: 4px;
+  font-size: 28px;
+  margin-bottom: 14px;
 }
 .home-hero-compact .home-tagline {
   font-size: 14.5px;
@@ -1202,19 +1202,49 @@ body {
   grid-template-columns: 1fr 1.25fr;
   gap: 16px;
 }
-.prob-row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 16px; }
+.prob-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
+.prob-row-3 { grid-template-columns: repeat(3, 1fr); }
 .prob-box {
   background: rgba(255, 255, 255, 0.025);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 12px;
+  cursor: pointer;
+  transition: border-color 0.16s, background 0.16s;
 }
-.prob-name { font-size: 12px; color: var(--text-dim); }
-.prob-val { font-size: 28px; font-weight: 700; color: var(--gold); margin: 4px 0 8px; }
+.prob-box:hover { border-color: #3a4c6b; background: rgba(255, 255, 255, 0.04); }
+.prob-box.active { border-color: var(--gold); background: rgba(245, 196, 81, 0.06); }
+.checklist-head-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.checklist-head-row .checklist-title { margin-bottom: 0; }
+.chk-weight {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  margin-left: 6px;
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-dim);
+}
+.chk-weight.pos { color: var(--pos); background: var(--pos-bg); }
+.chk-weight.neg { color: var(--neg); background: var(--neg-bg); }
+.prob-name { font-size: 11.5px; color: var(--text-dim); font-weight: 600; }
+.prob-val { font-size: 26px; font-weight: 700; color: var(--gold); margin: 4px 0 8px; }
+.prob-sub { font-size: 11px; color: var(--text-dim); margin-top: 7px; line-height: 1.4; }
 .progress-track { height: 7px; background: #1e2636; border-radius: 999px; overflow: hidden; }
 .progress-fill { height: 100%; border-radius: 999px; transition: width 0.5s ease; }
 .progress-fill.gold { background: linear-gradient(90deg, #d97706, #f5c451); }
 .progress-fill.cyan { background: linear-gradient(90deg, #0284c7, #38bdf8); }
+.progress-fill.purple { background: linear-gradient(90deg, #7c3aed, #c084fc); }
+@media (max-width: 720px) {
+  .prob-row-3 { grid-template-columns: 1fr; }
+}
 
 .checklist-title { font-size: 12.5px; color: var(--text-dim); margin-bottom: 8px; font-weight: 600; }
 .checklist { list-style: none; display: flex; flex-direction: column; gap: 7px; }
@@ -1650,6 +1680,61 @@ body {
   .btc-etf-kpi-grid { grid-template-columns: 1fr; }
 }
 
+.us-chips-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.us-ext-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.us-ext-chip:hover {
+  border-color: var(--gold);
+  color: var(--gold);
+  background: var(--gold-soft);
+}
+
+.etf-coinglass-grid {
+  display: grid;
+  grid-template-columns: 1.55fr 1fr;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.etf-share-cell {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.etf-share-bar {
+  width: 54px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  overflow: hidden;
+}
+.etf-share-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8, #f5c451);
+}
+@media (max-width: 1020px) {
+  .etf-coinglass-grid { grid-template-columns: 1fr; }
+}
+
 /* Section 4: Macro */
 .macro-chart-card { margin-bottom: 16px; }
 .macro-chart-meta {
@@ -1891,68 +1976,88 @@ body {
   gap: 16px;
 }
 .fed-sidebar {
-  flex: 0 0 185px;
-  width: 185px;
+  flex: 0 0 212px;
+  width: 212px;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 12px 10px;
+  padding: 14px 12px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
   position: sticky;
   top: 104px;
 }
 .fed-nav-group {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
 }
 .fed-nav-heading {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.4px;
-  color: var(--text-dim);
-  padding: 0 8px 4px;
-  border-bottom: 1px solid rgba(34, 43, 61, 0.7);
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  color: #5b6982;
+  padding: 0 4px 4px;
+  border-bottom: 1px solid rgba(34, 43, 61, 0.65);
   margin-bottom: 2px;
+  cursor: default;
+  user-select: none;
+  pointer-events: none;
 }
 .fed-nav-item, .fed-nav-ext {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
   text-align: left;
-  background: transparent;
-  border: 1px solid transparent;
+  white-space: nowrap;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(54, 69, 97, 0.58);
   border-radius: 8px;
-  padding: 7px 9px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-dim);
+  padding: 8px 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #dce5f4;
   cursor: pointer;
   text-decoration: none;
-  transition: 0.14s;
+  transition: background 0.14s, border-color 0.14s, color 0.14s, transform 0.14s;
 }
-.fed-nav-item:hover, .fed-nav-ext:hover {
+.fed-nav-ext {
+  background: rgba(56, 189, 248, 0.04);
+  border-style: dashed;
+  border-color: rgba(56, 189, 248, 0.32);
+  color: #bae6fd;
+}
+.fed-nav-item:hover {
   color: #fff;
-  background: rgba(255, 255, 255, 0.04);
-  border-color: rgba(54, 69, 97, 0.7);
+  background: rgba(245, 196, 81, 0.09);
+  border-color: rgba(245, 196, 81, 0.55);
+  transform: translateX(2px);
+}
+.fed-nav-ext:hover {
+  color: #fff;
+  background: rgba(56, 189, 248, 0.12);
+  border-color: var(--cyan);
+  transform: translateX(2px);
 }
 .fed-nav-item.active {
   color: var(--gold);
   background: var(--gold-soft);
-  border-color: var(--border-gold);
+  border-color: var(--gold);
+  box-shadow: 0 0 0 1px rgba(245, 196, 81, 0.25);
   font-weight: 700;
 }
 .fed-nav-en {
   font-size: 10px;
-  opacity: 0.7;
+  opacity: 0.62;
   font-family: 'JetBrains Mono', monospace;
 }
 .ext-arrow {
-  font-size: 11px;
+  font-size: 12px;
+  font-weight: 700;
   color: var(--cyan);
 }
 
