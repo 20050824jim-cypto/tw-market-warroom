@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
-  <link rel="stylesheet" href="styles.css?v=15" />
+  <link rel="stylesheet" href="styles.css?v=16" />
 </head>
 <body class="scheme-tw">
   <div class="bg-glow"></div>
@@ -1005,6 +1005,54 @@
         <div class="badge-gold" id="crypto-badge">--</div>
       </div>
       <div class="crypto-major-grid" id="crypto-majors"></div>
+
+      <!-- CoinGlass-Style Bitcoin Spot ETF Net Inflow/Outflow & AUM Hub -->
+      <div class="btc-etf-kpi-grid" id="btc-etf-kpis">
+        <div class="btc-etf-kpi"><div class="k">最新單日淨流入</div><div class="v mono" id="etf-kpi-day">--</div><div class="s mono" id="etf-kpi-day-sub">載入中...</div></div>
+        <div class="btc-etf-kpi"><div class="k">近 5 日 ／ 近 30 日淨流</div><div class="v mono" id="etf-kpi-5d">--</div><div class="s mono" id="etf-kpi-30d">近 30 日：--</div></div>
+        <div class="btc-etf-kpi"><div class="k">上市以來累計淨流入</div><div class="v mono" id="etf-kpi-cum">--</div><div class="s">2024/01 上市迄今總計</div></div>
+        <div class="btc-etf-kpi"><div class="k">美國 BTC 現貨 ETF 總資產 (AUM)</div><div class="v mono" id="etf-kpi-aum">--</div><div class="s mono" id="etf-kpi-ibit">IBIT 市佔率：--</div></div>
+      </div>
+
+      <div class="card chart-card">
+        <div class="chart-toolbar">
+          <div>
+            <span class="card-label">🏦 美國比特幣現貨 ETF 總淨流入／流出 vs BTC 價格</span>
+            <span class="card-hint" id="btc-etf-flow-meta">CoinGlass 同款雙軸資金流監控（左軸：淨流入 $M ／ 右軸：BTC 價格）</span>
+          </div>
+          <div class="btn-group" id="btc-etf-flow-btns">
+            <button type="button" class="seg-btn active" data-etfflow="30d">30D (日)</button>
+            <button type="button" class="seg-btn" data-etfflow="1y">1Y (週)</button>
+            <button type="button" class="seg-btn" data-etfflow="all">全部 (月)</button>
+            <button type="button" class="seg-btn" data-etfflow="aum">總資產 AUM</button>
+          </div>
+        </div>
+        <div class="fg-chart crypto-btc-chart" id="btc-etf-flow-chart"></div>
+      </div>
+
+      <div class="card" style="margin-bottom: 16px;">
+        <div class="card-title-row">
+          <span class="card-label">全美 11 檔比特幣現貨 ETF 資產規模與溢折價明細</span>
+          <span class="card-hint">依總資產規模 (AUM) 排序・含 IBIT / FBTC / GBTC / ARKB / BITB 等</span>
+        </div>
+        <div class="crypto-table-wrap">
+          <table class="data-table" id="btc-spot-etf-full-table">
+            <thead>
+              <tr>
+                <th>ETF</th>
+                <th>資產規模 AUM ($M)</th>
+                <th>市佔率</th>
+                <th>價格</th>
+                <th>溢折價</th>
+                <th>24H 成交額 ($M)</th>
+                <th>管理費率</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="crypto-dual-grid">
         <div class="card">
           <div class="card-title-row"><span class="card-label">美國比特幣＆以太幣現貨 ETF 戰情表</span><span class="card-hint">成交額單位：百萬美元</span></div>
@@ -1043,6 +1091,6 @@
     <p class="footer-warn">免責聲明：本網站所有數據、指標與歷史回測僅供個人量化研究與紀律檢核，不構成任何投資建議。</p>
   </footer>
 
-  <script src="app.js?v=15"></script>
+  <script src="app.js?v=16"></script>
 </body>
 </html>
