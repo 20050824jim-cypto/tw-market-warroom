@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
-  <link rel="stylesheet" href="styles.css?v=11" />
+  <link rel="stylesheet" href="styles.css?v=12" />
 </head>
 <body class="scheme-tw">
   <div class="bg-glow"></div>
@@ -30,6 +30,7 @@
         <a href="#home" class="primary-pill active" data-market="home">🏠 首頁</a>
         <a href="#tw" class="primary-pill" data-market="tw"><span class="nav-region-badge">TW</span> 台灣市場</a>
         <a href="#us" class="primary-pill" data-market="us"><span class="nav-region-badge">US</span> 美國市場</a>
+        <a href="#crypto" class="primary-pill" data-market="crypto"><span class="nav-region-badge">CRYPTO</span> 加密貨幣</a>
       </nav>
 
       <div class="topbar-controls">
@@ -48,10 +49,15 @@
         <a href="#institutional" class="nav-pill" data-page="institutional">📊 現貨三大法人</a>
         <a href="#futures" class="nav-pill" data-page="futures">⚡ 期權外資與散戶反向</a>
         <a href="#cbc" class="nav-pill" data-page="cbc">🏦 台灣央行利率</a>
+        <a href="#fear" class="nav-pill" data-page="fear">😱 恐慌貪婪指數</a>
       </nav>
       <nav class="section-nav sub-nav-group" data-group="us" aria-label="美國市場模組">
         <a href="#macro" class="nav-pill" data-page="macro">🌐 美國總經與風險燈號</a>
         <a href="#fed" class="nav-pill" data-page="fed">🏛️ 美國 FedWatch</a>
+      </nav>
+      <nav class="section-nav sub-nav-group" data-group="crypto" aria-label="加密貨幣模組">
+        <a href="#crypto-etf" class="nav-pill" data-page="crypto-etf">📈 大盤與現貨 ETF</a>
+        <a href="#crypto-score" class="nav-pill" data-page="crypto-score">🧭 技術評分與恐慌指數</a>
       </nav>
     </div>
   </header>
@@ -148,6 +154,24 @@
           <div class="portal-chips">
             <button type="button" class="portal-chip" data-jump="macro">總經風險燈號</button>
             <button type="button" class="portal-chip" data-jump="fed">美國 FedWatch</button>
+          </div>
+        </div>
+
+        <div class="portal-card portal-crypto" data-jump="crypto-etf" role="button" tabindex="0">
+          <div class="portal-head">
+            <span class="portal-region-tag crypto">CRYPTO</span>
+            <span class="portal-arrow">→</span>
+          </div>
+          <h3 class="portal-title">加密貨幣戰情室 →</h3>
+          <p class="portal-desc">只看大方向：BTC／ETH／SOL 三大主流幣、美國現貨 ETF 資金流與技術評分，絕不碰雜牌小幣。</p>
+          <ul class="portal-module-list">
+            <li>📈 BTC／ETH／SOL 價格、回檔與週線牛市支撐帶 (BMSB)</li>
+            <li>🏦 IBIT／FBTC／ETHA 等美國現貨 ETF 戰情表</li>
+            <li>🧭 官方恐慌貪婪指數與 0–100 綜合技術評分</li>
+          </ul>
+          <div class="portal-chips">
+            <button type="button" class="portal-chip" data-jump="crypto-etf">現貨 ETF</button>
+            <button type="button" class="portal-chip" data-jump="crypto-score">技術評分</button>
           </div>
         </div>
       </div>
@@ -967,6 +991,71 @@
         <div class="rates-insight-body" id="cbc-insight-body">載入利率路徑解讀中...</div>
       </div>
     </section>
+    <!-- ==================== FEAR & GREED ==================== -->
+    <section id="sec-fear" class="panel-section" data-page="fear">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">恐慌與貪婪指數</h2>
+          <p class="section-desc">台股、美股與加密貨幣三大市場情緒儀表（0 = 極度恐慌，100 = 極度貪婪）。台股指數由 5 大因子透明加權計算。</p>
+        </div>
+        <div class="badge-gold" id="fear-badge">--</div>
+      </div>
+      <div class="fg-gauge-grid">
+        <div class="card fg-gauge-card fg-main"><div class="card-label">台股恐慌貪婪指數</div><div class="fg-gauge" id="fg-gauge-tw"></div><div class="fg-gauge-foot" id="fg-foot-tw"></div></div>
+        <div class="card fg-gauge-card"><div class="card-label">美股恐慌貪婪參考</div><div class="fg-gauge" id="fg-gauge-us"></div><div class="fg-gauge-foot" id="fg-foot-us"></div></div>
+        <div class="card fg-gauge-card"><div class="card-label">加密貨幣官方恐慌貪婪指數</div><div class="fg-gauge" id="fg-gauge-crypto"></div><div class="fg-gauge-foot" id="fg-foot-crypto"></div></div>
+      </div>
+      <div class="card">
+        <div class="card-title-row"><span class="card-label">台股 5 大情緒因子拆解</span><span class="card-hint">每項 0–100，越高越貪婪</span></div>
+        <div class="fg-factor-list" id="fg-factors"></div>
+      </div>
+      <div class="card chart-card">
+        <div class="card-title-row"><span class="card-label">台股 90 日恐慌貪婪指數 vs 加權指數</span><span class="card-hint">左軸：指數 ／ 右軸：加權指數</span></div>
+        <div class="fg-chart" id="fg-history-chart"></div>
+      </div>
+    </section>
+
+    <!-- ==================== CRYPTO ETF ==================== -->
+    <section id="sec-crypto-etf" class="panel-section" data-page="crypto-etf">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">加密貨幣大盤與現貨 ETF</h2>
+          <p class="section-desc">只看 BTC／ETH／SOL 三大主流幣與美國現貨 ETF，不追雜牌小幣。</p>
+        </div>
+        <div class="badge-gold" id="crypto-badge">--</div>
+      </div>
+      <div class="crypto-major-grid" id="crypto-majors"></div>
+      <div class="crypto-dual-grid">
+        <div class="card">
+          <div class="card-title-row"><span class="card-label">美國比特幣＆以太幣現貨 ETF 戰情表</span><span class="card-hint">成交額單位：百萬美元</span></div>
+          <div class="crypto-table-wrap"><table class="data-table" id="crypto-etf-table"><thead><tr><th>ETF</th><th>標的</th><th>價格</th><th>1D</th><th>5D</th><th>20D</th><th>成交量</th><th>成交額 ($M)</th></tr></thead><tbody></tbody></table></div>
+        </div>
+        <div class="card">
+          <div class="card-title-row"><span class="card-label">ETH/BTC 匯率與資金費率</span><span class="card-hint">大方向指標</span></div>
+          <div id="crypto-macro-cards" class="crypto-macro-cards"></div>
+        </div>
+      </div>
+      <div class="card chart-card">
+        <div class="card-title-row"><span class="card-label">BTC 價格 vs 週線牛市支撐帶 (BMSB) ＆ 200D 年線</span><span class="card-hint">可滑動縮放</span></div>
+        <div class="fg-chart crypto-btc-chart" id="crypto-btc-chart"></div>
+      </div>
+    </section>
+
+    <!-- ==================== CRYPTO SCORE ==================== -->
+    <section id="sec-crypto-score" class="panel-section" data-page="crypto-score">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">技術評分與恐慌指數</h2>
+          <p class="section-desc">alternative.me 官方恐慌貪婪指數，與 BTC／ETH／SOL 0–100 綜合技術評分。</p>
+        </div>
+        <div class="badge-gold" id="crypto-score-badge">--</div>
+      </div>
+      <div class="crypto-dual-grid">
+        <div class="card fg-gauge-card"><div class="card-label">加密貨幣官方恐慌與貪婪指數</div><div class="fg-gauge" id="cs-gauge"></div><div class="fg-gauge-foot" id="cs-foot"></div></div>
+        <div class="card chart-card"><div class="card-label">90 日歷史走勢</div><div class="fg-chart" id="cs-history-chart"></div></div>
+      </div>
+      <div class="crypto-score-grid" id="crypto-score-cards"></div>
+    </section>
   </main>
 
   <footer class="footer">
@@ -974,6 +1063,6 @@
     <p class="footer-warn">免責聲明：本網站所有數據、指標與歷史回測僅供個人量化研究與紀律檢核，不構成任何投資建議。</p>
   </footer>
 
-  <script src="app.js?v=11"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>
