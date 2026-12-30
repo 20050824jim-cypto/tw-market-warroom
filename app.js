@@ -31,6 +31,7 @@ const STATE = {
   showFutTaiex: true,
   macroKey: 'vix',     // active indicator on #macro chart
   macroRange: '6M',    // 1M | 3M | 6M | 1Y | ALL
+  fgRange: 0,          // 0 = ALL | 90 | 180 | 250 | 750 | 1250
   fomcMeetingIdx: 0,   // selected meeting index on #fed
   cbcMeetingIdx: 0,    // selected quarter index on #cbc
   fedTab: 'current',   // current | compare | probabilities | aggregated | historical | downloads | prior_hikes | dot_chart | dot_table
@@ -3845,6 +3846,14 @@ function bindEvents() {
     });
   });
 
+  document.querySelectorAll('#fg-range-btns .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      STATE.fgRange = Number(b.dataset.fgrange) || 0;
+      document.querySelectorAll('#fg-range-btns .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+      if (RAW_DATA) drawFearCharts(RAW_DATA);
+    });
+  });
+
   document.querySelectorAll('#fed-sidebar .fed-nav-item').forEach((btn) => {
     btn.addEventListener('click', () => {
       switchFedTab(btn.dataset.fedtab);
@@ -4244,7 +4253,14 @@ function drawFearCharts(d) {
   drawGauge('fg-gauge-us', numOrNull(fg.us?.score), fg.us?.label);
   drawGauge('fg-gauge-crypto', numOrNull(fg.crypto?.score), fg.crypto?.label ? fgZone(fg.crypto.score).label : null);
 
-  const hist = fg.taiwan?.history_90d || [];
+  const fullHist = Array.isArray(fg.taiwan?.history_all) && fg.taiwan.history_all.length
+    ? fg.taiwan.history_all
+    : (fg.taiwan?.history_90d || []);
+  const hist = STATE.fgRange > 0 ? fullHist.slice(-STATE.fgRange) : fullHist;
+  const metaEl = document.getElementById('fg-hist-meta');
+  if (metaEl && hist.length > 0) {
+    metaEl.textContent = `${hist[0].date} ~ ${hist[hist.length - 1].date}（共 ${hist.length.toLocaleString('en-US')} 個交易日｜左軸：指數 ／ 右軸：加權指數）`;
+  }
   const ch = fcChart('fg-history-chart');
   if (!ch) return;
   if (!hist.length) { ch.clear(); return; }
@@ -4255,7 +4271,7 @@ function drawFearCharts(d) {
     textStyle: { color: '#8b97ad' },
     legend: { top: 0, textStyle: { color: '#c9d2e3' }, data: ['恐慌貪婪指數', '加權指數'] },
     tooltip: { trigger: 'axis', backgroundColor: '#121722', borderColor: '#222b3d', textStyle: { color: '#e8edf5' } },
-    grid: { left: 48, right: 56, top: 40, bottom: 56 },
+    grid: { left: 48, right: 64, top: 40, bottom: 56 },
     dataZoom: [{ type: 'inside' }, { type: 'slider', height: 18, bottom: 8, borderColor: '#222b3d', textStyle: { color: '#8b97ad' } }],
     xAxis: { type: 'category', data: dates, axisLine: { lineStyle: { color: '#222b3d' } }, axisLabel: { color: '#8b97ad' } },
     yAxis: [
@@ -4264,13 +4280,13 @@ function drawFearCharts(d) {
     ],
     series: [
       {
-        name: '恐慌貪婪指數', type: 'line', data: hist.map((r) => r.score), smooth: true, showSymbol: false,
-        lineStyle: { color: '#f5c451', width: 2 },
+        name: '恐慌貪婪指數', type: 'line', data: hist.map((r) => r.score), smooth: hist.length <= 300, showSymbol: false,
+        lineStyle: { color: '#f5c451', width: hist.length > 800 ? 1.4 : 2 },
         areaStyle: { color: 'rgba(245,196,81,0.10)' },
-        markLine: { silent: true, symbol: 'none', label: { color: '#8b97ad', formatter: '{c}' }, lineStyle: { type: 'dashed', color: '#364561' },
+        markLine: { silent: true, symbol: 'none', label: { position: 'insideStartTop', color: '#8b97ad', fontSize: 10, formatter: '{c}' }, lineStyle: { type: 'dashed', color: '#364561' },
           data: [{ yAxis: 20 }, { yAxis: 40 }, { yAxis: 60 }, { yAxis: 80 }] },
       },
-      { name: '加權指數', type: 'line', yAxisIndex: 1, data: hist.map((r) => r.taiex), showSymbol: false, lineStyle: { color: '#38bdf8', width: 1.6 } },
+      { name: '加權指數', type: 'line', yAxisIndex: 1, data: hist.map((r) => r.taiex), showSymbol: false, lineStyle: { color: '#38bdf8', width: 1.5 } },
     ],
   }, true);
 }
