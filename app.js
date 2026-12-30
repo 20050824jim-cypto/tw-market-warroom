@@ -960,11 +960,387 @@ function renderAll() {
   renderMacro(RAW_DATA);
 }
 
-async function loadData() {
-  const res = await fetch(`data/market_data.json?t=${Date.now()}`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  RAW_DATA = await res.json();
-  renderAll();
+function roundVal(v, d = 2) {
+  if (v === null || v === undefined || !Number.isFinite(v)) return null;
+  const f = 10 ** d;
+  return Math.round(v * f) / f;
+}
+
+function calcStreak(series, field) {
+  if (!series.length) return { dir: 'flat', days: 0 };
+  const lastVal = series[series.length - 1][field] || 0;
+  const isBuy = lastVal >= 0;
+  let days = 0;
+  for (let i = series.length - 1; i >= 0; i--) {
+    const v = series[i][field] || 0;
+    if ((isBuy && v >= 0) || (!isBuy && v < 0)) days++;
+    else break;
+  }
+  return { dir: isBuy ? 'buy' : 'sell', days };
+}
+
+function sumLast(series, field, n) {
+  const slice = series.slice(-n);
+  return roundVal(slice.reduce((acc, r) => acc + (r[field] || 0), 0), 2);
+}
+
+function mergeLiveData(data, live) {
+  if (!data || !live || !live.ok) return data;
+
+  // 1. Merge recent_institutional into institutional_daily (sorted ascending)
+  const instMap = new Map();
+  for (const r of data.institutional_daily || []) {
+    instMap.set(r.date, { ...r });
+  }
+  let hasInstRows = false;
+  if (Array.isArray(live.recent_institutional) && live.recent_institutional.length > 0) {
+    for (const row of live.recent_institutional) {
+      if (!row || !row.date) continue;
+      hasInstRows = true;
+      const prev = instMap.get(row.date) || {};
+      instMap.set(row.date, {
+        ...prev,
+        ...row,
+        taiex: row.taiex !== null && row.taiex !== undefined ? row.taiex : (prev.taiex ?? null),
+        taiex_change: row.taiex_change !== null && row.taiex_change !== undefined ? row.taiex_change : (prev.taiex_change ?? null),
+      });
+    }
+  }
+
+  if (hasInstRows) {
+    data.institutional_daily = Array.from(instMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+    const latestInst = data.institutional_daily[data.institutional_daily.length - 1];
+    if (latestInst) {
+      data.institutional_summary = {
+        date: latestInst.date,
+        taiex: latestInst.taiex ?? data.technicals?.close ?? data.institutional_summary?.taiex,
+        taiex_change: latestInst.taiex_change ?? data.institutional_summary?.taiex_change ?? 0,
+        foreign: {
+          today: latestInst.foreign ?? 0,
+          d5: sumLast(data.institutional_daily, 'foreign', 5),
+          d20: sumLast(data.institutional_daily, 'foreign', 20),
+          d60: sumLast(data.institutional_daily, 'foreign', 60),
+          streak: calcStreak(data.institutional_daily, 'foreign'),
+        },
+        trust: {
+          today: latestInst.trust ?? 0,
+          d5: sumLast(data.institutional_daily, 'trust', 5),
+          d20: sumLast(data.institutional_daily, 'trust', 20),
+          d60: sumLast(data.institutional_daily, 'trust', 60),
+          streak: calcStreak(data.institutional_daily, 'trust'),
+        },
+        dealer: {
+          today: latestInst.dealer_total ?? 0,
+          d5: sumLast(data.institutional_daily, 'dealer_total', 5),
+          d20: sumLast(data.institutional_daily, 'dealer_total', 20),
+          d60: sumLast(data.institutional_daily, 'dealer_total', 60),
+          streak: calcStreak(data.institutional_daily, 'dealer_total'),
+        },
+        total: {
+          today: latestInst.total ?? 0,
+          d5: sumLast(data.institutional_daily, 'total', 5),
+          d20: sumLast(data.institutional_daily, 'total', 20),
+          d60: sumLast(data.institutional_daily, 'total', 60),
+          streak: calcStreak(data.institutional_daily, 'total'),
+        },
+      };
+      if (!data.data_date || latestInst.date >= data.data_date) {
+        data.data_date = latestInst.date;
+      }
+    }
+  }
+
+  // 2. Merge technicals_patch (non-null fields)
+  if (live.technicals_patch && typeof live.technicals_patch === 'object') {
+    data.technicals = data.technicals || {};
+    const tp = live.technicals_patch;
+    if (tp.close !== null && tp.close !== undefined && Number.isFinite(tp.close)) {
+      data.technicals.close = tp.close;
+      if (data.technicals.high_250d) {
+        data.technicals.high_250d = Math.max(data.technicals.high_250d, tp.close);
+        data.technicals.drawdown_pct = roundVal(((tp.close - data.technicals.high_250d) / data.technicals.high_250d) * 100, 1);
+        if (data.technicals.dd30_min_pct !== undefined && data.technicals.dd30_min_pct !== null) {
+          data.technicals.dd30_min_pct = Math.min(data.technicals.dd30_min_pct, data.technicals.drawdown_pct);
+        }
+      }
+      if (data.technicals.sma200 > 0) {
+        data.technicals.bias200_pct = roundVal(((tp.close - data.technicals.sma200) / data.technicals.sma200) * 100, 2);
+      }
+    }
+  }
+
+  // 3. Merge futures_chips (only overwrite non-null fields if futures_chips.date >= existing date)
+  const lf = live.futures_chips;
+  if (lf && typeof lf === 'object') {
+    data.futures_chips = data.futures_chips || {};
+    const curDate = data.futures_chips.date || '';
+    if (lf.date && (!curDate || lf.date >= curDate)) {
+      for (const [k, v] of Object.entries(lf)) {
+        if (v !== null && v !== undefined) {
+          data.futures_chips[k] = v;
+        }
+      }
+      // Also update foreign_tx_daily so charts, table, and bottom_model reflect same-day TX OI
+      if (
+        lf.tx_foreign_long !== null && lf.tx_foreign_long !== undefined &&
+        lf.tx_foreign_short !== null && lf.tx_foreign_short !== undefined &&
+        lf.tx_foreign_net !== null && lf.tx_foreign_net !== undefined
+      ) {
+        const txMap = new Map();
+        for (const r of data.foreign_tx_daily || []) {
+          txMap.set(r.date, { ...r });
+        }
+        const instPx = instMap.get(lf.date)?.taiex ?? (live.technicals_patch?.taiex_date === lf.date ? live.technicals_patch.close : null);
+        const existingTx = txMap.get(lf.date) || {};
+        txMap.set(lf.date, {
+          ...existingTx,
+          date: lf.date,
+          long_oi: Math.round(lf.tx_foreign_long),
+          short_oi: Math.round(lf.tx_foreign_short),
+          net_oi: Math.round(lf.tx_foreign_net),
+          taiex: instPx ?? existingTx.taiex ?? null,
+        });
+        const sortedTx = Array.from(txMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+        data.foreign_tx_daily = sortedTx.map((r, i) => {
+          const prev = i > 0 ? sortedTx[i - 1] : null;
+          return {
+            ...r,
+            long_change: prev ? r.long_oi - prev.long_oi : (r.long_change ?? 0),
+            short_change: prev ? r.short_oi - prev.short_oi : (r.short_change ?? 0),
+            net_change: prev ? r.net_oi - prev.net_oi : (r.net_change ?? 0),
+          };
+        });
+      }
+    }
+  }
+
+  // 4. Merge macro_patch (non-null fields)
+  if (live.macro_patch && typeof live.macro_patch === 'object') {
+    data.macro = data.macro || {};
+    for (const [k, pt] of Object.entries(live.macro_patch)) {
+      if (pt && pt.value !== null && pt.value !== undefined && Number.isFinite(pt.value)) {
+        data.macro[k] = { ...(data.macro[k] || {}), ...pt };
+      }
+    }
+    if (data.macro.vix?.value != null && data.technicals) {
+      data.technicals.vix_peak10 = roundVal(Math.max(data.technicals.vix_peak10 ?? 0, data.macro.vix.value), 2);
+    }
+  }
+
+  // 5. Dynamically recalculate bottom_model (checklist, probabilities, SOP awakening) & verified_dip_systems
+  recalcBottomModel(data);
+
+  if (live.fetched_at) {
+    data.updated_at = live.fetched_at;
+  }
+  return data;
+}
+
+function recalcBottomModel(d) {
+  const technicals = d.technicals || {};
+  const weekly_emas = d.weekly_emas || {};
+  const futures_chips = d.futures_chips || {};
+  const foreign_tx_daily = Array.isArray(d.foreign_tx_daily) ? d.foreign_tx_daily : [];
+  const institutional_summary = d.institutional_summary || {};
+  const macro = d.macro || {};
+
+  const rsi14Now = technicals.rsi14 ?? 50;
+  const rsi14Min15 = technicals.rsi14_min15 ?? rsi14Now;
+  const rsiWashOk = rsi14Min15 <= 35;
+
+  const mtxRatio = futures_chips.mtx_retail_ratio ?? 0;
+  const retailOk = mtxRatio <= 0;
+  const retailOverheated = mtxRatio >= 15;
+
+  const txLen = foreign_tx_daily.length;
+  const txNow = txLen > 0 ? foreign_tx_daily[txLen - 1].net_oi : (futures_chips.tx_foreign_net ?? 0);
+  const tx5dChange = txLen >= 6 ? txNow - foreign_tx_daily[txLen - 6].net_oi : 0;
+  const tx20Slice = foreign_tx_daily.slice(-20);
+  const tx20Avg = tx20Slice.length > 0
+    ? Math.round(tx20Slice.reduce((a, r) => a + r.net_oi, 0) / tx20Slice.length)
+    : txNow;
+  const futUnwindOk = tx5dChange >= 3000 || txNow > tx20Avg;
+
+  const spotD5 = institutional_summary.foreign?.d5 ?? 0;
+  const spotStreak = institutional_summary.foreign?.streak || { dir: 'flat', days: 0 };
+  const spotBuyOk = spotD5 > 0 && spotStreak.dir === 'buy' && spotStreak.days >= 2;
+  const spotPartial = spotD5 > 0 || (spotStreak.dir === 'buy' && spotStreak.days >= 1);
+
+  const pcRatio = futures_chips.pc_ratio ?? 0;
+  const pcOk = pcRatio >= 100;
+  const rateOk = (macro.us10y?.value ?? 99) <= 4.8;
+  const marginOk = (futures_chips.margin_maintenance_pct ?? 999) <= 140;
+
+  const factorsPassed = [rsiWashOk, retailOk, futUnwindOk, spotBuyOk, pcOk].filter(Boolean).length;
+
+  const dd30MinVal = technicals.dd30_min_pct ?? technicals.drawdown_pct ?? 0;
+  const priceCheap = dd30MinVal <= -20 || (technicals.close ?? 999999) <= (weekly_emas.ema100 ?? 34800) * 1.03;
+  const sop1Status = priceCheap && factorsPassed >= 3 ? 'pass' : (priceCheap || factorsPassed >= 2 ? 'partial' : 'fail');
+  const sop2Status = spotBuyOk ? 'pass' : (spotPartial ? 'partial' : 'fail');
+  const sop3Status = futUnwindOk && retailOk ? 'pass' : (futUnwindOk || retailOk ? 'partial' : 'fail');
+
+  const sopLayers = [
+    {
+      step: 1,
+      title: '位階 × 五大因子',
+      status: sop1Status,
+      detail: `近30日回撤 ${dd30MinVal}% ｜ 因子 ${factorsPassed}/5`,
+      target_page: 'bottom',
+    },
+    {
+      step: 2,
+      title: '現貨外資點火',
+      status: sop2Status,
+      detail: `連${spotStreak.dir === 'buy' ? '買' : '賣'} ${spotStreak.days} 日 ｜ 5日 ${spotD5 >= 0 ? '+' : ''}${spotD5} 億`,
+      target_page: 'institutional',
+    },
+    {
+      step: 3,
+      title: '大台回補 × 散戶洗盤',
+      status: sop3Status,
+      detail: `大台5日 ${tx5dChange >= 0 ? '+' : ''}${tx5dChange.toLocaleString('en-US')} 口 ｜ 小台 ${mtxRatio >= 0 ? '+' : ''}${mtxRatio}%`,
+      target_page: 'futures',
+    },
+  ];
+
+  const sopPassedCount = sopLayers.filter((l) => l.status === 'pass').length;
+  const sopWeighted = sopLayers.reduce((acc, l) => acc + (l.status === 'pass' ? 1 : l.status === 'partial' ? 0.5 : 0), 0);
+  const sopLevel = sopWeighted >= 2.5 ? 'awake' : (sopWeighted >= 1.5 ? 'warming' : 'sleep');
+  const sopStatusText = sopLevel === 'awake'
+    ? `🔥 底部喚醒（${sopPassedCount}/3 層達標・可分批佈局）`
+    : sopLevel === 'warming'
+      ? `🟡 喚醒預備（${sopPassedCount}/3 層達標・籌碼轉向觀察中）`
+      : `🧊 休眠警戒（${sopPassedCount}/3 層達標・嚴守現金紀律）`;
+
+  const missingHints = [];
+  if (!rsiWashOk) missingHints.push(`近15日最低 RSI(14) 為 ${rsi14Min15}（未深洗至 ≤35）`);
+  if (!spotBuyOk) missingHints.push('外資現貨尚未連續翻買');
+  if (!retailOk) missingHints.push(`小台散戶仍偏多 (${mtxRatio >= 0 ? '+' : ''}${mtxRatio}%)`);
+  if (!futUnwindOk) missingHints.push('外資大台空單尚未相對回補');
+  if (!pcOk) missingHints.push(`選擇權 P/C 偏空 (${pcRatio}%)`);
+  const sopSummaryText = missingHints.length === 0
+    ? '超賣洗盤、現貨點火、大台回補、散戶退場與 P/C 撐盤五線共振到位，符合分批進場條件。'
+    : `尚缺確認條件：${missingHints.join('、')}。`;
+
+  let shortBottomProb = 15;
+  if (rsiWashOk) shortBottomProb += 15;
+  if (spotBuyOk) shortBottomProb += 20;
+  else if (spotD5 < 0 && spotStreak.dir === 'sell') shortBottomProb -= 5;
+  if (futUnwindOk) shortBottomProb += 15;
+  else if (tx5dChange <= -5000 && spotD5 < 0) shortBottomProb -= 10;
+  if (retailOk) shortBottomProb += 20;
+  else if (retailOverheated) shortBottomProb -= 10;
+  if (pcOk) shortBottomProb += 15;
+  shortBottomProb = Math.max(10, Math.min(95, shortBottomProb));
+
+  let majorBottomProb = 10;
+  if (priceCheap) majorBottomProb += 20;
+  if ((technicals.close ?? 40000) <= (weekly_emas.ema200 ?? 28606) * 1.05) majorBottomProb += 10;
+  if (retailOk) majorBottomProb += 20;
+  else if (retailOverheated) majorBottomProb -= 5;
+  if (spotBuyOk && futUnwindOk) majorBottomProb += 15;
+  else if (spotBuyOk || futUnwindOk) majorBottomProb += 8;
+  else if (tx5dChange <= -5000 && spotD5 < 0) majorBottomProb -= 8;
+  if (pcOk) majorBottomProb += 10;
+  if (rateOk || marginOk) majorBottomProb += 15;
+  majorBottomProb = Math.max(10, Math.min(95, majorBottomProb));
+
+  d.bottom_model = {
+    short_bottom_prob: shortBottomProb,
+    major_bottom_prob: majorBottomProb,
+    sop_awakening: {
+      level: sopLevel,
+      passed_layers: sopPassedCount,
+      status_text: sopStatusText,
+      summary_text: sopSummaryText,
+      layers: sopLayers,
+    },
+    checklist: [
+      { label: '近 15 日曾深洗超賣 (最低 RSI14 ≤ 35)', current: `最低 ${rsi14Min15} (現 ${rsi14Now})`, passed: rsiWashOk },
+      { label: '外資現貨翻多連買 (5日>0 且連買≥2日)', current: `連${spotStreak.dir === 'buy' ? '買' : '賣'}${spotStreak.days}日｜${spotD5 >= 0 ? '+' : ''}${spotD5}億`, passed: spotBuyOk },
+      { label: '外資大台空單轉回補 (高於20日均或5日補≥3千口)', current: `5日 ${tx5dChange >= 0 ? '+' : ''}${tx5dChange.toLocaleString('en-US')} 口`, passed: futUnwindOk },
+      { label: '小台散戶多空比轉負 (籌碼洗淨 ≤ 0%)', current: `${mtxRatio >= 0 ? '+' : ''}${mtxRatio}%`, passed: retailOk },
+      { label: '選擇權未平倉 P/C Ratio ≥ 100% (莊家撐盤)', current: `${pcRatio}%`, passed: pcOk },
+    ],
+  };
+
+  // Keep verified_dip_systems in sync with live close / VIX
+  if (Array.isArray(d.verified_dip_systems)) {
+    const curClose = technicals.close ?? 0;
+    const curSma60 = technicals.sma60 ?? 0;
+    const curSma200 = technicals.sma200 ?? 0;
+    const curBias200 = technicals.bias200_pct ?? (curSma200 ? roundVal(((curClose - curSma200) / curSma200) * 100, 2) : 0);
+    const curDd30 = technicals.dd30_min_pct ?? technicals.drawdown_pct ?? 0;
+    const curRsi2 = technicals.rsi2 ?? 50;
+    const vixNow = macro.vix?.value ?? '--';
+    const vixPeak10 = technicals.vix_peak10 ?? (typeof vixNow === 'number' ? vixNow : 0);
+    const distTo60 = curClose > 0 && curSma60 > 0 ? roundVal(((curSma60 - curClose) / curClose) * 100, 1) : 0;
+
+    for (const sys of d.verified_dip_systems) {
+      if (sys.id === 'dd20_reclaim_60ma' && sys.conditions?.length >= 2) {
+        const c1 = curDd30 <= -20.0;
+        const c2 = curSma60 > 0 && curClose > curSma60;
+        sys.conditions[0].current = `${curDd30}%`;
+        sys.conditions[0].passed = c1;
+        sys.conditions[1].current = `${fmtInt(curSma60)} (距 ${distTo60 >= 0 ? '+' : ''}${distTo60}%)`;
+        sys.conditions[1].passed = c2;
+        sys.triggered = c1 && c2;
+      } else if (sys.id === 'vix30_bias200' && sys.conditions?.length >= 2) {
+        const c1 = curBias200 <= -10.0;
+        const c2 = vixPeak10 >= 30.0;
+        sys.conditions[0].current = `${curBias200}%`;
+        sys.conditions[0].passed = c1;
+        sys.conditions[1].current = `最高 ${vixPeak10} (現 ${vixNow})`;
+        sys.conditions[1].passed = c2;
+        sys.triggered = c1 && c2;
+      } else if (sys.id === 'connors_rsi2' && sys.conditions?.length >= 2) {
+        const c1 = curSma200 > 0 && curClose > curSma200;
+        const c2 = curRsi2 <= 5.0;
+        sys.conditions[0].current = `${curBias200 >= 0 ? '+' : ''}${curBias200}%`;
+        sys.conditions[0].passed = c1;
+        sys.conditions[1].current = `${curRsi2}`;
+        sys.conditions[1].passed = c2;
+        sys.triggered = c1 && c2;
+      }
+    }
+  }
+}
+
+async function fetchLiveOverlay(forceFresh = false) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 9000);
+  try {
+    const url = forceFresh ? `/api/live?fresh=1&t=${Date.now()}` : '/api/live';
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) return null;
+    const json = await res.json();
+    return json && json.ok ? json : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function loadData(forceFresh = false) {
+  const reloadBtn = document.getElementById('reload-btn');
+  if (reloadBtn && forceFresh) {
+    reloadBtn.disabled = true;
+    reloadBtn.textContent = '同步中...';
+  }
+  try {
+    const res = await fetch(`data/market_data.json?t=${Date.now()}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const baseData = await res.json();
+    const liveData = await fetchLiveOverlay(forceFresh);
+    RAW_DATA = liveData ? mergeLiveData(baseData, liveData) : baseData;
+    renderAll();
+  } finally {
+    if (reloadBtn && forceFresh) {
+      reloadBtn.disabled = false;
+      reloadBtn.textContent = '↻ 重新讀取';
+    }
+  }
 }
 
 function bindEvents() {
@@ -989,7 +1365,11 @@ function bindEvents() {
     renderAll();
   });
 
-  document.getElementById('reload-btn').addEventListener('click', () => loadData());
+  document.getElementById('reload-btn').addEventListener('click', () => {
+    loadData(true).catch((err) => {
+      document.getElementById('data-date-badge').textContent = `載入失敗: ${err.message}`;
+    });
+  });
 
   document.getElementById('chk-taiex').addEventListener('change', (e) => {
     STATE.showTaiex = e.target.checked;
