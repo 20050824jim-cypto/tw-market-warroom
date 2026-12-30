@@ -15,6 +15,7 @@ let yBounds = [null, null, null];
 
 const STATE = {
   page: 'home',        // home | bottom | institutional | futures | cbc | macro | fed
+  probTab: 'short',    // short | major | long
   newsCat: 'all',      // all | 台股 | 美股總經
   vipCat: 'all',       // all | trump | musk | fed | tech
   featuredIdx: 0,      // active slide index in Featured News Carousel
@@ -30,15 +31,20 @@ const STATE = {
   futRange: 132,       // number of trading days for futures chart
   showFutTaiex: true,
   macroKey: 'vix',     // active indicator on #macro chart
-  macroRange: '6M',    // 1M | 3M | 6M | 1Y | ALL
+  macroRange: 'ALL',   // 3M | 6M | 1Y | 5Y | 10Y | ALL
   fgRange: 0,          // 0 = ALL | 90 | 180 | 250 | 750 | 1250
-  btcEtfFlowMode: '30d', // 30d | 1y | all | aum
+  btcEtfFlowMode: 'all', // 30d | 1y | all | aum
+  btcEtfShowCum: true,   // overlay cumulative net inflow on flow chart
+  btcHistRange: 'ALL',   // 1Y | 3Y | 5Y | ALL
+  csRange: 'ALL',        // 1Y | 3Y | ALL
+  usCotSym: 'spx',     // spx | nq
+  usDixMode: 'dix',    // dix | gex
   fomcMeetingIdx: 0,   // selected meeting index on #fed
   cbcMeetingIdx: 0,    // selected quarter index on #cbc
   fedTab: 'current',   // current | compare | probabilities | aggregated | historical | downloads | prior_hikes | dot_chart | dot_table
 };
 
-const VALID_PAGES = ['home', 'bottom', 'institutional', 'futures', 'cbc', 'fear', 'macro', 'fed', 'crypto-etf', 'crypto-score'];
+const VALID_PAGES = ['home', 'bottom', 'institutional', 'futures', 'cbc', 'fear', 'macro', 'us-chips', 'fed', 'crypto-etf', 'crypto-score'];
 const MARKET_MAP = {
   home: 'home',
   bottom: 'tw',
@@ -49,6 +55,7 @@ const MARKET_MAP = {
   'crypto-etf': 'crypto',
   'crypto-score': 'crypto',
   macro: 'us',
+  'us-chips': 'us',
   fed: 'us',
 };
 
@@ -136,9 +143,10 @@ function switchPage(page, updateHash = true) {
       }, 60);
     });
   }
-  if ((target === 'fear' || target === 'crypto-etf' || target === 'crypto-score') && RAW_DATA) {
+  if ((target === 'fear' || target === 'crypto-etf' || target === 'crypto-score' || target === 'us-chips') && RAW_DATA) {
     requestAnimationFrame(() => {
-      renderFearCryptoCharts(RAW_DATA, target);
+      if (target === 'us-chips') drawUsChipsCharts(RAW_DATA);
+      else renderFearCryptoCharts(RAW_DATA, target);
       setTimeout(() => resizeFearCryptoCharts(), 60);
     });
   }
@@ -246,16 +254,23 @@ function renderSection1(d) {
   document.getElementById('major-prob').textContent = `${bm.major_bottom_prob}%`;
   document.getElementById('short-prob-bar').style.width = `${bm.short_bottom_prob}%`;
   document.getElementById('major-prob-bar').style.width = `${bm.major_bottom_prob}%`;
+  const longProb = bm.long_bottom_prob ?? 20;
+  const longEl = document.getElementById('long-prob');
+  const longBar = document.getElementById('long-prob-bar');
+  const longSub = document.getElementById('long-prob-sub');
+  if (longEl) longEl.textContent = `${longProb}%`;
+  if (longBar) longBar.style.width = `${longProb}%`;
+  if (longSub && bm.long_bottom_note) longSub.textContent = bm.long_bottom_note;
 
   const passedCount = bm.checklist.filter((c) => c.passed).length;
   const totalCount = bm.checklist.length || 6;
   const badge = document.getElementById('regime-badge');
-  if (passedCount >= 3) {
-    badge.textContent = `大底確認訊號 (${passedCount}/${totalCount} 達標)`;
-  } else if (passedCount >= 1) {
-    badge.textContent = `磨底觀察期 (${passedCount}/${totalCount} 達標)`;
+  if (passedCount >= 4) {
+    badge.textContent = `黃金左側抄底區 (${passedCount}/${totalCount} 達標)`;
+  } else if (passedCount >= 2) {
+    badge.textContent = `左側磨底觀察 (${passedCount}/${totalCount} 達標)`;
   } else {
-    badge.textContent = `尚未見底・嚴守現金紀律 (0/${totalCount} 達標)`;
+    badge.textContent = `尚未見底・嚴守現金紀律 (${passedCount}/${totalCount} 達標)`;
   }
 
   // 3-Layer SOP Awakening Box
@@ -290,19 +305,8 @@ function renderSection1(d) {
     });
   }
 
-  const list = document.getElementById('bottom-checklist');
-  list.innerHTML = bm.checklist
-    .map(
-      (c) => `
-      <li class="${c.passed ? 'chk-pass' : ''}">
-        <span class="chk-status">
-          <span class="chk-icon">${c.passed ? '✅' : '❌'}</span>
-          <span>${c.label}</span>
-        </span>
-        <span class="chk-val mono">${c.current}</span>
-      </li>`
-    )
-    .join('');
+  // Switchable probability breakdown checklist (Short / Major / Long)
+  renderProbChecklist(d);
 
   // Weekly EMAs
   const cur = d.technicals.close;
@@ -415,6 +419,120 @@ function renderSection1(d) {
       )
       .join('');
   }
+}
+
+function buildProbBreakdowns(d) {
+  const technicals = d.technicals || {};
+  const weekly_emas = d.weekly_emas || {};
+  const futures_chips = d.futures_chips || {};
+  const macro = d.macro || {};
+
+  const dd30MinVal = technicals.dd30_min_pct ?? technicals.drawdown_pct ?? 0;
+  const priceCheap = dd30MinVal <= -20 || (technicals.close ?? 999999) <= (weekly_emas.ema100 ?? 34800) * 1.03;
+  const nearEma200 = (technicals.close ?? 40000) <= (weekly_emas.ema200 ?? 28606) * 1.05;
+  const rsi14Now = technicals.rsi14 ?? 50;
+  const rsi14Min15 = technicals.rsi14_min15 ?? rsi14Now;
+  const rsiWashOk = rsi14Min15 <= 35;
+
+  const twFg = d.fear_greed?.taiwan || {};
+  const fgHist15 = (twFg.history_90d || []).slice(-15).map((r) => r.score).filter(Number.isFinite);
+  const fgNow = Number.isFinite(twFg.score) ? twFg.score : 50;
+  const fgMin15 = fgHist15.length ? roundVal(Math.min(...fgHist15, fgNow), 1) : fgNow;
+  const fgWashOk = fgMin15 <= 18;
+
+  const vixNow = macro.vix?.value ?? 15;
+  const vixPeak10 = technicals.vix_peak10 ?? vixNow;
+  const vixPanicOk = vixPeak10 >= 28;
+
+  const mtxRatio = futures_chips.mtx_retail_ratio ?? 0;
+  const retailOk = mtxRatio <= 0;
+  const retailOverheated = mtxRatio >= 15;
+
+  const curBias200 = technicals.bias200_pct ?? 0;
+  const marginPct = futures_chips.margin_maintenance_pct ?? 165;
+  const leverageWashOk = marginPct <= 145 || curBias200 <= -10;
+
+  const fed = d.rates?.fed;
+  const nextFedM = fed?.meetings?.[0];
+  let nextHikeProb = 0;
+  if (nextFedM && Array.isArray(fed?.current_range_bps)) {
+    const curLow = fed.current_range_bps[0];
+    for (const [bk, pv] of Object.entries(nextFedM.probs || {})) {
+      if (parseInt(String(bk).split('-')[0], 10) > curLow) nextHikeProb += Number(pv) || 0;
+    }
+  }
+  const us10yV = macro.us10y?.value ?? 5.0;
+  const pceV = macro.core_pce?.value ?? 3.4;
+  const dxyV = macro.dxy?.value ?? 106;
+  const hyV = macro.hy_spread?.value ?? 3.5;
+  const goldV = macro.gold?.value ?? 3500;
+  const geoHits = (Array.isArray(d.vip_feed) ? d.vip_feed : []).filter((v) => /戰|伊朗|俄烏|關稅|制裁|核|中東|衝突|台海/.test(v.title || '')).length;
+  const geoHigh = geoHits >= 2 || goldV >= 3200;
+
+  return {
+    short: {
+      title: '短線波段底（2–4週）參考指標｜基準 10%',
+      items: [
+        { label: '價格位階便宜區（近30日回撤 ≤ -20%）', current: `回撤 ${dd30MinVal}%`, passed: priceCheap, impact: priceCheap ? '+15%' : '0%' },
+        { label: '技術面深洗超賣（近15日最低 RSI14 ≤ 35）', current: `最低 ${rsi14Min15} (現 ${rsi14Now})`, passed: rsiWashOk, impact: rsiWashOk ? '+15%' : '0%' },
+        { label: '台股恐慌貪婪極度恐慌（近15日最低 ≤ 18）', current: `最低 ${fgMin15} (現 ${fgNow})`, passed: fgWashOk, impact: fgWashOk ? '+25%' : (fgMin15 <= 25 ? '+8%' : '0%') },
+        { label: '美股 VIX 恐慌共振（近10日最高 ≥ 28）', current: `最高 ${vixPeak10} (現 ${vixNow})`, passed: vixPanicOk, impact: vixPanicOk ? '+15%' : '0%' },
+        { label: '散戶認賠籌碼洗淨（小台多空比 ≤ 0%）', current: `${mtxRatio >= 0 ? '+' : ''}${mtxRatio}%`, passed: retailOk, impact: retailOk ? '+15%' : (retailOverheated ? '-10%' : '0%') },
+      ],
+    },
+    major: {
+      title: '中線趨勢大底（3–6月）參考指標｜基準 10%',
+      items: [
+        { label: '價格位階便宜區（近30日回撤 ≤ -20% 或近週線EMA100）', current: `回撤 ${dd30MinVal}%`, passed: priceCheap, impact: priceCheap ? '+15%' : '0%' },
+        { label: '逼近週線 EMA 200 黃金鐵板帶（現價 ≤ EMA200 × 1.05）', current: `EMA200 ${fmtInt(weekly_emas.ema200)}`, passed: nearEma200, impact: nearEma200 ? '+15%' : '0%' },
+        { label: '恐慌貪婪極度恐慌（≤ 18 加20%／≤ 15 再加10%）', current: `最低 ${fgMin15} (現 ${fgNow})`, passed: fgWashOk, impact: fgMin15 <= 15 ? '+30%' : (fgWashOk ? '+20%' : '0%') },
+        { label: '跨市場美股 VIX 恐慌共振（近10日最高 ≥ 28）', current: `最高 ${vixPeak10} (現 ${vixNow})`, passed: vixPanicOk, impact: vixPanicOk ? '+10%' : '0%' },
+        { label: '散戶認賠籌碼洗淨（小台多空比 ≤ 0%）', current: `${mtxRatio >= 0 ? '+' : ''}${mtxRatio}%`, passed: retailOk, impact: retailOk ? '+15%' : (retailOverheated ? '-5%' : '0%') },
+        { label: '槓桿斷頭或深跌年線（維持率 ≤ 145% 或年線乖離 ≤ -10%）', current: `維持率 ${marginPct}% ｜ 乖離 ${curBias200}%`, passed: leverageWashOk, impact: leverageWashOk ? '+15%' : '0%' },
+      ],
+    },
+    long: {
+      title: '長線總經地緣底（6–18月）參考指標｜基準 45%',
+      items: [
+        { label: 'Fed 利率週期（升息機率 ≤ 15% 寬鬆 ／ ≥ 50% 緊縮壓抑）', current: `下次升息機率 ${Math.round(nextHikeProb)}%`, passed: nextHikeProb <= 15, impact: nextHikeProb <= 15 ? '+15%' : (nextHikeProb >= 50 ? '-15%' : '0%') },
+        { label: '美債 10Y 殖利率（≤ 4.2% 友善 ／ ≥ 4.8% 壓抑估值）', current: `${us10yV}%`, passed: us10yV <= 4.2, impact: us10yV <= 4.2 ? '+12%' : (us10yV >= 4.8 ? '-10%' : '0%') },
+        { label: '美國核心 PCE 通膨（≤ 2.5% 受控 ／ ≥ 3.0% 頑固）', current: `${pceV}%`, passed: pceV <= 2.5, impact: pceV <= 2.5 ? '+12%' : (pceV >= 3.0 ? '-10%' : '0%') },
+        { label: '美元指數 DXY（≤ 100 資金回流 ／ ≥ 105 強美元抽資）', current: `${dxyV}`, passed: dxyV <= 100, impact: dxyV <= 100 ? '+10%' : (dxyV >= 105 ? '-8%' : '0%') },
+        { label: '高收益債信用利差 HY（≥ 4.8% 代表景氣衰退已充分定價）', current: `${hyV}%`, passed: hyV >= 4.8, impact: hyV >= 4.8 ? '+12%' : '0%' },
+        { label: '地緣政治與關稅避險（黃金 < $3,200 且戰事/關稅降溫）', current: `黃金 $${goldV} ｜ 風險新聞 ${geoHits} 則`, passed: !geoHigh, impact: !geoHigh ? '+8%' : '-10%' },
+      ],
+    },
+  };
+}
+
+function renderProbChecklist(d) {
+  const listEl = document.getElementById('bottom-checklist');
+  if (!listEl || !d) return;
+  const tab = STATE.probTab || 'short';
+  const bk = buildProbBreakdowns(d)[tab] || buildProbBreakdowns(d).short;
+  const titleEl = document.getElementById('checklist-title');
+  if (titleEl) titleEl.textContent = bk.title;
+
+  document.querySelectorAll('.prob-box[data-prob-tab]').forEach((el) => {
+    el.classList.toggle('active', el.dataset.probTab === tab);
+  });
+  document.querySelectorAll('#prob-tab-btns .seg-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.probTab === tab);
+  });
+
+  listEl.innerHTML = bk.items
+    .map((c) => {
+      const impCls = c.impact.startsWith('+') ? 'pos' : c.impact.startsWith('-') ? 'neg' : '';
+      return `
+      <li class="${c.passed ? 'chk-pass' : ''}">
+        <span class="chk-status">
+          <span class="chk-icon">${c.passed ? '✅' : '❌'}</span>
+          <span>${c.label}</span>
+        </span>
+        <span class="chk-val mono">${c.current}<span class="chk-weight ${impCls}">${c.impact}</span></span>
+      </li>`;
+    })
+    .join('');
 }
 
 function renderKpiCards(d) {
@@ -1138,7 +1256,7 @@ function renderMacro(d) {
 
 function getMacroRangeZoom(rows, rangeKey) {
   if (!rows.length || rangeKey === 'ALL') return { startValue: 0, endValue: Math.max(0, rows.length - 1) };
-  const daysMap = { '1M': 31, '3M': 92, '6M': 183, '1Y': 366 };
+  const daysMap = { '1M': 31, '3M': 92, '6M': 183, '1Y': 366, '5Y': 1826, '10Y': 3652 };
   const lookbackDays = daysMap[rangeKey] || 183;
   const lastDate = new Date(rows[rows.length - 1].date + 'T00:00:00');
   const cutoff = new Date(lastDate.getTime() - lookbackDays * 86400000);
@@ -3186,7 +3304,8 @@ function renderHomeNews(d) {
 function renderAll() {
   if (!RAW_DATA) return;
   const upd = new Date(RAW_DATA.updated_at).toLocaleString('zh-TW', { hour12: false });
-  document.getElementById('data-date-badge').textContent = `資料基準：${RAW_DATA.data_date} ｜ 同步：${upd}`;
+  const dateBadge = document.getElementById('data-date-badge');
+  if (dateBadge) dateBadge.textContent = `資料基準：${RAW_DATA.data_date} ｜ 同步：${upd}`;
   renderMarketMarquee(RAW_DATA);
   renderHome(RAW_DATA);
   renderSection1(RAW_DATA);
@@ -3207,6 +3326,7 @@ function renderAll() {
   renderFedPage(RAW_DATA);
   renderCbcPage(RAW_DATA);
   renderFearCrypto(RAW_DATA);
+  renderUsChips(RAW_DATA);
 }
 
 function roundVal(v, d = 2) {
@@ -3446,9 +3566,10 @@ function recalcBottomModel(d) {
   const technicals = d.technicals || {};
   const weekly_emas = d.weekly_emas || {};
   const futures_chips = d.futures_chips || {};
-  const foreign_tx_daily = Array.isArray(d.foreign_tx_daily) ? d.foreign_tx_daily : [];
-  const institutional_summary = d.institutional_summary || {};
   const macro = d.macro || {};
+
+  const dd30MinVal = technicals.dd30_min_pct ?? technicals.drawdown_pct ?? 0;
+  const priceCheap = dd30MinVal <= -20 || (technicals.close ?? 999999) <= (weekly_emas.ema100 ?? 34800) * 1.03;
 
   const rsi14Now = technicals.rsi14 ?? 50;
   const rsi14Min15 = technicals.rsi14_min15 ?? rsi14Now;
@@ -3460,57 +3581,44 @@ function recalcBottomModel(d) {
   const fgMin15 = fgHist15.length ? roundVal(Math.min(...fgHist15, fgNow), 1) : fgNow;
   const fgWashOk = fgMin15 <= 18;
 
+  const vixNow = macro.vix?.value ?? 15;
+  const vixPeak10 = technicals.vix_peak10 ?? vixNow;
+  const vixPanicOk = vixPeak10 >= 28;
+
   const mtxRatio = futures_chips.mtx_retail_ratio ?? 0;
   const retailOk = mtxRatio <= 0;
   const retailOverheated = mtxRatio >= 15;
 
-  const txLen = foreign_tx_daily.length;
-  const txNow = txLen > 0 ? foreign_tx_daily[txLen - 1].net_oi : (futures_chips.tx_foreign_net ?? 0);
-  const tx5dChange = txLen >= 6 ? txNow - foreign_tx_daily[txLen - 6].net_oi : 0;
-  const tx20Slice = foreign_tx_daily.slice(-20);
-  const tx20Avg = tx20Slice.length > 0
-    ? Math.round(tx20Slice.reduce((a, r) => a + r.net_oi, 0) / tx20Slice.length)
-    : txNow;
-  const futUnwindOk = tx5dChange >= 3000 || txNow > tx20Avg;
+  const curBias200Tmp = technicals.bias200_pct ?? 0;
+  const marginPct = futures_chips.margin_maintenance_pct ?? 165;
+  const leverageWashOk = marginPct <= 145 || curBias200Tmp <= -10;
 
-  const spotD5 = institutional_summary.foreign?.d5 ?? 0;
-  const spotStreak = institutional_summary.foreign?.streak || { dir: 'flat', days: 0 };
-  const spotBuyOk = spotD5 > 0 && spotStreak.dir === 'buy' && spotStreak.days >= 2;
-  const spotPartial = spotD5 > 0 || (spotStreak.dir === 'buy' && spotStreak.days >= 1);
+  const leftFactorsPassed = [priceCheap, rsiWashOk, fgWashOk, vixPanicOk, retailOk, leverageWashOk].filter(Boolean).length;
 
-  const pcRatio = futures_chips.pc_ratio ?? 0;
-  const pcOk = pcRatio >= 100;
-  const rateOk = (macro.us10y?.value ?? 99) <= 4.8;
-  const marginOk = (futures_chips.margin_maintenance_pct ?? 999) <= 140;
-
-  const factorsPassed = [rsiWashOk, retailOk, futUnwindOk, spotBuyOk, pcOk].filter(Boolean).length;
-
-  const dd30MinVal = technicals.dd30_min_pct ?? technicals.drawdown_pct ?? 0;
-  const priceCheap = dd30MinVal <= -20 || (technicals.close ?? 999999) <= (weekly_emas.ema100 ?? 34800) * 1.03;
-  const sop1Status = priceCheap && factorsPassed >= 3 ? 'pass' : (priceCheap || factorsPassed >= 2 ? 'partial' : 'fail');
-  const sop2Status = spotBuyOk ? 'pass' : (spotPartial ? 'partial' : 'fail');
-  const sop3Status = futUnwindOk && retailOk ? 'pass' : (futUnwindOk || retailOk ? 'partial' : 'fail');
+  const sop1Status = leftFactorsPassed >= 4 ? 'pass' : (leftFactorsPassed >= 2 ? 'partial' : 'fail');
+  const sop2Status = fgWashOk && vixPanicOk ? 'pass' : (fgWashOk || vixPanicOk || fgMin15 <= 25 ? 'partial' : 'fail');
+  const sop3Status = retailOk && leverageWashOk ? 'pass' : (retailOk || leverageWashOk ? 'partial' : 'fail');
 
   const sopLayers = [
     {
       step: 1,
-      title: '位階 × 五大因子',
+      title: '位階 × 6 大左側因子',
       status: sop1Status,
-      detail: `近30日回撤 ${dd30MinVal}% ｜ 因子 ${factorsPassed}/5`,
+      detail: `近30日回撤 ${dd30MinVal}% ｜ 因子 ${leftFactorsPassed}/6`,
       target_page: 'bottom',
     },
     {
       step: 2,
-      title: '現貨外資點火',
+      title: '情緒極值（恐慌貪婪 × VIX）',
       status: sop2Status,
-      detail: `連${spotStreak.dir === 'buy' ? '買' : '賣'} ${spotStreak.days} 日 ｜ 5日 ${spotD5 >= 0 ? '+' : ''}${spotD5} 億`,
-      target_page: 'institutional',
+      detail: `F&G 最低 ${fgMin15} ｜ VIX 10日高 ${vixPeak10}`,
+      target_page: 'fear',
     },
     {
       step: 3,
-      title: '大台回補 × 散戶洗盤',
+      title: '散戶洗淨 × 槓桿出清',
       status: sop3Status,
-      detail: `大台5日 ${tx5dChange >= 0 ? '+' : ''}${tx5dChange.toLocaleString('en-US')} 口 ｜ 小台 ${mtxRatio >= 0 ? '+' : ''}${mtxRatio}%`,
+      detail: `小台 ${mtxRatio >= 0 ? '+' : ''}${mtxRatio}% ｜ 維持率 ${marginPct}%`,
       target_page: 'futures',
     },
   ];
@@ -3519,47 +3627,90 @@ function recalcBottomModel(d) {
   const sopWeighted = sopLayers.reduce((acc, l) => acc + (l.status === 'pass' ? 1 : l.status === 'partial' ? 0.5 : 0), 0);
   const sopLevel = sopWeighted >= 2.5 ? 'awake' : (sopWeighted >= 1.5 ? 'warming' : 'sleep');
   const sopStatusText = sopLevel === 'awake'
-    ? `🔥 底部喚醒（${sopPassedCount}/3 層達標・可分批佈局）`
+    ? `🔥 左側大底喚醒（${sopPassedCount}/3 層達標・可分批抄底）`
     : sopLevel === 'warming'
-      ? `🟡 喚醒預備（${sopPassedCount}/3 層達標・籌碼轉向觀察中）`
-      : `🧊 休眠警戒（${sopPassedCount}/3 層達標・嚴守現金紀律）`;
+      ? `🟡 左側磨底警戒（${sopPassedCount}/3 層達標・等待極端恐慌）`
+      : `🧊 尚未見底（${sopPassedCount}/3 層達標・保留現金等恐慌）`;
 
   const missingHints = [];
+  if (!priceCheap) missingHints.push(`近30日回撤 ${dd30MinVal}%（未達 ≤-20%）`);
   if (!rsiWashOk) missingHints.push(`近15日最低 RSI(14) 為 ${rsi14Min15}（未深洗至 ≤35）`);
-  if (!spotBuyOk) missingHints.push('外資現貨尚未連續翻買');
+  if (!fgWashOk) missingHints.push(`恐慌貪婪最低 ${fgMin15}（未觸及 ≤18 黃金線）`);
+  if (!vixPanicOk) missingHints.push(`VIX 10日高 ${vixPeak10}（未飆破 ≥28）`);
   if (!retailOk) missingHints.push(`小台散戶仍偏多 (${mtxRatio >= 0 ? '+' : ''}${mtxRatio}%)`);
-  if (!futUnwindOk) missingHints.push('外資大台空單尚未相對回補');
-  if (!pcOk) missingHints.push(`選擇權 P/C 偏空 (${pcRatio}%)`);
+  if (!leverageWashOk) missingHints.push(`融資未斷頭 (${marginPct}%) 且未深跌年線 (${curBias200Tmp}%)`);
   const sopSummaryText = missingHints.length === 0
-    ? '超賣洗盤、現貨點火、大台回補、散戶退場與 P/C 撐盤五線共振到位，符合分批進場條件。'
-    : `尚缺確認條件：${missingHints.join('、')}。`;
+    ? '價格便宜、技術超賣、極度恐慌、VIX 飆升與散戶洗淨六大純左側因子全面到位，進入黃金抄底區！'
+    : `距離極端左側抄底尚缺：${missingHints.join('、')}。`;
 
-  let shortBottomProb = 15;
+  let shortBottomProb = 10;
+  if (priceCheap) shortBottomProb += 15;
   if (rsiWashOk) shortBottomProb += 15;
-  if (spotBuyOk) shortBottomProb += 20;
-  else if (spotD5 < 0 && spotStreak.dir === 'sell') shortBottomProb -= 5;
-  if (futUnwindOk) shortBottomProb += 15;
-  else if (tx5dChange <= -5000 && spotD5 < 0) shortBottomProb -= 10;
-  if (retailOk) shortBottomProb += 20;
+  if (fgWashOk) shortBottomProb += 25;
+  else if (fgMin15 <= 25) shortBottomProb += 8;
+  if (vixPanicOk) shortBottomProb += 15;
+  if (retailOk) shortBottomProb += 15;
   else if (retailOverheated) shortBottomProb -= 10;
-  if (pcOk) shortBottomProb += 15;
   shortBottomProb = Math.max(10, Math.min(95, shortBottomProb));
 
   let majorBottomProb = 10;
-  if (priceCheap) majorBottomProb += 20;
-  if ((technicals.close ?? 40000) <= (weekly_emas.ema200 ?? 28606) * 1.05) majorBottomProb += 10;
-  if (retailOk) majorBottomProb += 20;
+  if (priceCheap) majorBottomProb += 15;
+  if ((technicals.close ?? 40000) <= (weekly_emas.ema200 ?? 28606) * 1.05) majorBottomProb += 15;
+  if (fgWashOk) majorBottomProb += 20;
+  if (fgMin15 <= 15) majorBottomProb += 10;
+  if (vixPanicOk) majorBottomProb += 10;
+  if (retailOk) majorBottomProb += 15;
   else if (retailOverheated) majorBottomProb -= 5;
-  if (spotBuyOk && futUnwindOk) majorBottomProb += 15;
-  else if (spotBuyOk || futUnwindOk) majorBottomProb += 8;
-  else if (tx5dChange <= -5000 && spotD5 < 0) majorBottomProb -= 8;
-  if (pcOk) majorBottomProb += 10;
-  if (rateOk || marginOk) majorBottomProb += 15;
+  if (leverageWashOk) majorBottomProb += 15;
   majorBottomProb = Math.max(10, Math.min(95, majorBottomProb));
+
+  // Long-term Macro + Geopolitical Bottom Probability (6-18M)
+  const fed = d.rates?.fed;
+  const nextFedM = fed?.meetings?.[0];
+  let nextHikeProb = 0;
+  if (nextFedM && Array.isArray(fed?.current_range_bps)) {
+    const curLow = fed.current_range_bps[0];
+    for (const [bk, pv] of Object.entries(nextFedM.probs || {})) {
+      if (parseInt(String(bk).split('-')[0], 10) > curLow) nextHikeProb += Number(pv) || 0;
+    }
+  }
+  const us10yV = macro.us10y?.value ?? 5.0;
+  const pceV = macro.core_pce?.value ?? 3.4;
+  const dxyV = macro.dxy?.value ?? 106;
+  const hyV = macro.hy_spread?.value ?? 3.5;
+  const goldV = macro.gold?.value ?? 3500;
+  const geoHits = (Array.isArray(d.vip_feed) ? d.vip_feed : []).filter((v) => /戰|伊朗|俄烏|關稅|制裁|核|中東|衝突|台海/.test(v.title || '')).length;
+  const geoHigh = geoHits >= 2 || goldV >= 3200;
+
+  let longBottomProb = 45;
+  if (nextHikeProb >= 50) longBottomProb -= 15;
+  else if (nextHikeProb <= 15) longBottomProb += 15;
+  if (us10yV >= 4.8) longBottomProb -= 10;
+  else if (us10yV <= 4.2) longBottomProb += 12;
+  if (pceV >= 3.0) longBottomProb -= 10;
+  else if (pceV <= 2.5) longBottomProb += 12;
+  if (dxyV >= 105) longBottomProb -= 8;
+  else if (dxyV <= 100) longBottomProb += 10;
+  if (hyV >= 4.8) longBottomProb += 12;
+  if (geoHigh) longBottomProb -= 10;
+  else longBottomProb += 8;
+  longBottomProb = Math.max(10, Math.min(90, longBottomProb));
+
+  const longReasons = [];
+  if (nextHikeProb >= 50) longReasons.push(`Fed 升息機率 ${Math.round(nextHikeProb)}%`);
+  if (us10yV >= 4.8) longReasons.push(`美債10Y ${us10yV}%`);
+  if (pceV >= 3.0) longReasons.push(`PCE ${pceV}%`);
+  if (dxyV >= 105) longReasons.push(`DXY ${dxyV}`);
+  if (geoHigh) longReasons.push('地緣/關稅風險偏高');
+  const longBottomNote = longReasons.length > 0
+    ? `壓抑因子：${longReasons.slice(0, 3).join('・')}`
+    : '總經轉寬鬆、地緣風險降溫，有利長線大底成形';
 
   d.bottom_model = {
     short_bottom_prob: shortBottomProb,
     major_bottom_prob: majorBottomProb,
+    long_bottom_prob: longBottomProb,
+    long_bottom_note: longBottomNote,
     sop_awakening: {
       level: sopLevel,
       passed_layers: sopPassedCount,
@@ -3568,12 +3719,12 @@ function recalcBottomModel(d) {
       layers: sopLayers,
     },
     checklist: [
-      { label: '近 15 日曾深洗超賣 (最低 RSI14 ≤ 35)', current: `最低 ${rsi14Min15} (現 ${rsi14Now})`, passed: rsiWashOk },
-      { label: '恐慌貪婪極度恐慌深洗 (近 15 日最低 ≤ 18・勝率 85.7%)', current: `最低 ${fgMin15} (現 ${fgNow})`, passed: fgWashOk },
-      { label: '外資現貨翻多連買 (5日>0 且連買≥2日)', current: `連${spotStreak.dir === 'buy' ? '買' : '賣'}${spotStreak.days}日｜${spotD5 >= 0 ? '+' : ''}${spotD5}億`, passed: spotBuyOk },
-      { label: '外資大台空單轉回補 (高於20日均或5日補≥3千口)', current: `5日 ${tx5dChange >= 0 ? '+' : ''}${tx5dChange.toLocaleString('en-US')} 口`, passed: futUnwindOk },
-      { label: '小台散戶多空比轉負 (籌碼洗淨 ≤ 0%)', current: `${mtxRatio >= 0 ? '+' : ''}${mtxRatio}%`, passed: retailOk },
-      { label: '選擇權未平倉 P/C Ratio ≥ 100% (莊家撐盤)', current: `${pcRatio}%`, passed: pcOk },
+      { label: '價格位階便宜區 (近30日回撤 ≤ -20% 或近週線EMA100)', current: `回撤 ${dd30MinVal}%`, passed: priceCheap },
+      { label: '技術面深洗超賣 (近15日最低 RSI14 ≤ 35)', current: `最低 ${rsi14Min15} (現 ${rsi14Now})`, passed: rsiWashOk },
+      { label: '恐慌貪婪極度恐慌 (近15日最低 ≤ 18・22年勝率85.7%)', current: `最低 ${fgMin15} (現 ${fgNow})`, passed: fgWashOk },
+      { label: '跨市場美股 VIX 恐慌共振 (近10日最高 ≥ 28)', current: `最高 ${vixPeak10} (現 ${vixNow})`, passed: vixPanicOk },
+      { label: '散戶認賠籌碼洗淨 (小台散戶多空比 ≤ 0%)', current: `${mtxRatio >= 0 ? '+' : ''}${mtxRatio}%`, passed: retailOk },
+      { label: '槓桿斷頭或深跌年線 (維持率 ≤ 145% 或年線乖離 ≤ -10%)', current: `維持率 ${marginPct}% ｜ 乖離 ${curBias200Tmp}%`, passed: leverageWashOk },
     ],
   };
 
@@ -3679,6 +3830,15 @@ function bindEvents() {
       e.preventDefault();
       switchPage(el.dataset.page, true);
     });
+  });
+
+  // Bottom probability breakdown tab switching (both cards and tab buttons)
+  const setProbTab = (tab) => {
+    STATE.probTab = tab || 'short';
+    if (RAW_DATA) renderProbChecklist(RAW_DATA);
+  };
+  document.querySelectorAll('.prob-box[data-prob-tab], #prob-tab-btns .seg-btn').forEach((el) => {
+    el.addEventListener('click', () => setProbTab(el.dataset.probTab));
   });
 
   // Homepage interactive jump cards
@@ -3787,11 +3947,15 @@ function bindEvents() {
     });
   }
 
-  document.getElementById('reload-btn').addEventListener('click', () => {
-    loadData(true).catch((err) => {
-      document.getElementById('data-date-badge').textContent = `載入失敗: ${err.message}`;
+  const reloadEl = document.getElementById('reload-btn');
+  if (reloadEl) {
+    reloadEl.addEventListener('click', () => {
+      loadData(true).catch((err) => {
+        const db = document.getElementById('data-date-badge');
+        if (db) db.textContent = `載入失敗: ${err.message}`;
+      });
     });
-  });
+  }
 
   document.getElementById('chk-taiex').addEventListener('change', (e) => {
     STATE.showTaiex = e.target.checked;
@@ -3868,9 +4032,49 @@ function bindEvents() {
 
   document.querySelectorAll('#btc-etf-flow-btns .seg-btn').forEach((b) => {
     b.addEventListener('click', () => {
-      STATE.btcEtfFlowMode = b.dataset.etfflow || '30d';
+      STATE.btcEtfFlowMode = b.dataset.etfflow || 'all';
       document.querySelectorAll('#btc-etf-flow-btns .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
       if (RAW_DATA) drawBtcEtfFlowChart(RAW_DATA);
+    });
+  });
+
+  const chkEtfCum = document.getElementById('chk-etf-cum');
+  if (chkEtfCum) {
+    chkEtfCum.addEventListener('change', (e) => {
+      STATE.btcEtfShowCum = e.target.checked;
+      if (RAW_DATA) drawBtcEtfFlowChart(RAW_DATA);
+    });
+  }
+
+  document.querySelectorAll('#crypto-btc-range-btns .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      STATE.btcHistRange = b.dataset.btcrange || 'ALL';
+      document.querySelectorAll('#crypto-btc-range-btns .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+      if (RAW_DATA) drawCryptoBtcChart(RAW_DATA);
+    });
+  });
+
+  document.querySelectorAll('#cs-range-btns .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      STATE.csRange = b.dataset.csrange || 'ALL';
+      document.querySelectorAll('#cs-range-btns .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+      if (RAW_DATA) drawCryptoScoreCharts(RAW_DATA);
+    });
+  });
+
+  document.querySelectorAll('#uc-cot-btns .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      STATE.usCotSym = b.dataset.cot || 'spx';
+      document.querySelectorAll('#uc-cot-btns .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+      if (RAW_DATA) drawUsCotChart(RAW_DATA);
+    });
+  });
+
+  document.querySelectorAll('#uc-dix-btns .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      STATE.usDixMode = b.dataset.dixmode || 'dix';
+      document.querySelectorAll('#uc-dix-btns .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+      if (RAW_DATA) drawUsDixChart(RAW_DATA);
     });
   });
 
@@ -4101,7 +4305,9 @@ function bindEvents() {
 
 bindEvents();
 loadData().catch((err) => {
-  document.getElementById('data-date-badge').textContent = `載入失敗: ${err.message}`;
+  const db = document.getElementById('data-date-badge');
+  if (db) db.textContent = `載入失敗: ${err.message}`;
+  console.error('loadData failed:', err);
 });
 
 
@@ -4230,6 +4436,7 @@ function renderFearCryptoCharts(d, page) {
   if (page === 'fear') drawFearCharts(d);
   if (page === 'crypto-etf') {
     drawBtcEtfFlowChart(d);
+    drawBtcEtfShareChart(d);
     drawCryptoBtcChart(d);
   }
   if (page === 'crypto-score') drawCryptoScoreCharts(d);
@@ -4377,10 +4584,11 @@ function renderCryptoHtml(d) {
       const sl = Array.isArray(fl.spot_list) ? fl.spot_list : [];
       fullTb.innerHTML = sl.length ? sl.map((x) => {
         const prem = numOrNull(x.premium_pct);
+        const sh = numOrNull(x.share_pct) ?? 0;
         return `<tr>
           <td><b>${escapeHtml(x.ticker)}</b><div class="card-note">${escapeHtml(x.name || '')}</div></td>
           <td class="mono">$${Number(x.aum_m || 0).toLocaleString('en-US', { maximumFractionDigits: 1 })}M</td>
-          <td class="mono">${x.share_pct != null ? x.share_pct.toFixed(1) + '%' : '--'}</td>
+          <td><div class="etf-share-cell"><div class="etf-share-bar"><i style="width:${Math.min(100, sh)}%"></i></div><span class="mono">${x.share_pct != null ? x.share_pct.toFixed(1) + '%' : '--'}</span></div></td>
           <td class="mono">${x.price != null ? '$' + x.price.toFixed(2) : '--'}</td>
           <td class="mono ${valClass(prem)}">${prem != null ? (prem >= 0 ? '+' : '') + prem.toFixed(2) + '%' : '--'}</td>
           <td class="mono">${x.vol_m != null ? '$' + x.vol_m.toLocaleString('en-US', { maximumFractionDigits: 1 }) + 'M' : '--'}</td>
@@ -4482,8 +4690,15 @@ function drawBtcEtfFlowChart(d) {
 
   const rows = mode === '1y' ? (fl.flow_1y || []) : mode === 'all' ? (fl.flow_all || []) : (fl.flow_30d || []);
   if (!rows.length) { ch.clear(); return; }
-  const modeLabel = mode === '1y' ? '近 1 年每週淨流入' : mode === 'all' ? '2024 上市以來每月淨流入' : '近 30 日每日淨流入';
+  const modeLabel = mode === '1y' ? '近 1 年每週淨流入' : mode === 'all' ? '2024 上市以來每月淨流入（完整歷史）' : '近 90 日每日淨流入';
   if (metaEl) metaEl.textContent = `${modeLabel}（左軸：淨流入／流出 $M 百萬美元 ／ 右軸：BTC 價格）`;
+
+  let cumB = 0;
+  const cumSeries = rows.map((r) => {
+    cumB = Math.round((cumB + (Number(r.netflow_m) || 0) / 1000) * 100) / 100;
+    return cumB;
+  });
+  const showCum = STATE.btcEtfShowCum !== false;
 
   ch.setOption({
     animation: false,
@@ -4504,18 +4719,21 @@ function drawBtcEtfFlowChart(d) {
           if (!Number.isFinite(val)) continue;
           const txt = p.seriesName.includes('BTC')
             ? `$${Math.round(val).toLocaleString('en-US')}`
-            : `${val >= 0 ? '+' : '-'}$${Math.abs(val).toLocaleString('en-US', { maximumFractionDigits: 1 })}M`;
+            : p.seriesName.includes('累計')
+              ? `${val >= 0 ? '+' : '-'}$${Math.abs(val).toFixed(2)}B`
+              : `${val >= 0 ? '+' : '-'}$${Math.abs(val).toLocaleString('en-US', { maximumFractionDigits: 1 })}M`;
           lines.push(`<div>${p.marker} ${escapeHtml(p.seriesName)}: <b class="mono">${txt}</b></div>`);
         }
         return lines.join('');
       },
     },
-    grid: { left: 66, right: 64, top: 40, bottom: 56 },
+    grid: { left: 66, right: showCum ? 112 : 64, top: 40, bottom: 56 },
     dataZoom: [{ type: 'inside' }, { type: 'slider', height: 18, bottom: 8, borderColor: '#222b3d', textStyle: { color: '#8b97ad' } }],
     xAxis: { type: 'category', data: rows.map((r) => r.date), axisLine: { lineStyle: { color: '#222b3d' } }, axisLabel: { color: '#8b97ad' } },
     yAxis: [
       { type: 'value', splitLine: { lineStyle: { color: '#1b2333' } }, axisLabel: { color: '#8b97ad', formatter: (v) => `${v >= 0 ? '' : '-'}$${Math.abs(v)}M` } },
       { type: 'value', scale: true, splitLine: { show: false }, axisLabel: { color: '#8b97ad', formatter: (v) => '$' + (v / 1000).toFixed(0) + 'k' } },
+      ...(showCum ? [{ type: 'value', scale: true, position: 'right', offset: 52, splitLine: { show: false }, axisLabel: { color: '#38bdf8', fontSize: 10, formatter: (v) => `$${v.toFixed(0)}B` } }] : []),
     ],
     series: [
       {
@@ -4525,15 +4743,53 @@ function drawBtcEtfFlowChart(d) {
         data: rows.map((r) => ({ value: r.netflow_m, itemStyle: { color: r.netflow_m >= 0 ? colors.pos : colors.neg, borderRadius: r.netflow_m >= 0 ? [3, 3, 0, 0] : [0, 0, 3, 3] } })),
       },
       { name: 'BTC 價格', type: 'line', yAxisIndex: 1, data: rows.map((r) => r.btc_price), showSymbol: false, lineStyle: { color: '#f5c451', width: 2 } },
+      ...(showCum ? [{ name: '累計淨流入 ($B)', type: 'line', yAxisIndex: 2, data: cumSeries, showSymbol: false, lineStyle: { color: '#38bdf8', width: 1.8, type: 'dashed' } }] : []),
     ],
+  }, true);
+}
+
+function drawBtcEtfShareChart(d) {
+  const ch = fcChart('btc-etf-share-chart');
+  if (!ch) return;
+  const sl = d?.crypto?.btc_etf_flows?.spot_list || [];
+  if (!sl.length) { ch.clear(); return; }
+  const top6 = sl.slice(0, 6);
+  const restAum = sl.slice(6).reduce((a, x) => a + (x.aum_m || 0), 0);
+  const data = top6.map((x) => ({ name: x.ticker, value: Math.round(x.aum_m || 0) }));
+  if (restAum > 0) data.push({ name: '其他 (5檔)', value: Math.round(restAum) });
+  ch.setOption({
+    backgroundColor: 'transparent',
+    tooltip: { trigger: 'item', backgroundColor: '#121722', borderColor: '#222b3d', textStyle: { color: '#e8edf5' }, formatter: '{b}: ${c}M ({d}%)' },
+    legend: { bottom: 0, textStyle: { color: '#c9d2e3', fontSize: 11 } },
+    color: ['#f5c451', '#38bdf8', '#ef4444', '#22c55e', '#a78bfa', '#fb923c', '#64748b'],
+    series: [{
+      name: 'AUM Share',
+      type: 'pie',
+      radius: ['46%', '74%'],
+      center: ['50%', '43%'],
+      label: { color: '#e8edf5', fontSize: 11, formatter: '{b}\n{d}%' },
+      data,
+    }],
   }, true);
 }
 
 function drawCryptoBtcChart(d) {
   const ch = fcChart('crypto-btc-chart');
   if (!ch) return;
-  const h = d.crypto?.btc_history_1y || [];
-  if (!h.length) { ch.clear(); return; }
+  const allH = d.crypto?.btc_history_1y || [];
+  if (!allH.length) { ch.clear(); return; }
+  const rKey = STATE.btcHistRange || 'ALL';
+  let h = allH;
+  if (rKey !== 'ALL') {
+    const yrs = rKey === '1Y' ? 1 : rKey === '3Y' ? 3 : 5;
+    const lastTs = new Date(allH[allH.length - 1].date + 'T00:00:00Z').getTime();
+    const cut = lastTs - yrs * 365 * 86400000;
+    h = allH.filter((r) => new Date(r.date + 'T00:00:00Z').getTime() >= cut);
+  }
+  const metaEl = document.getElementById('crypto-btc-meta');
+  if (metaEl && h.length) {
+    metaEl.textContent = `${h[0].date} ~ ${h[h.length - 1].date}（共 ${h.length} 筆）`;
+  }
   const hasBand = h.some((r) => Number.isFinite(r.bmsb_20w_sma) && Number.isFinite(r.bmsb_21w_ema));
   const series = [
     { name: 'BTC 收盤', type: 'line', data: h.map((r) => r.close), showSymbol: false, lineStyle: { color: '#f5c451', width: 2 } },
@@ -4564,20 +4820,48 @@ function drawCryptoScoreCharts(d) {
   drawGauge('cs-gauge', numOrNull(cr.score), Number.isFinite(numOrNull(cr.score)) ? fgZone(cr.score).label : null);
   const foot = document.getElementById('cs-foot');
   if (foot) foot.textContent = cr.updated ? `alternative.me 官方指數・${String(cr.updated).slice(0, 10)}` : 'alternative.me 官方指數';
-  const hist = cr.history_90d || [];
+  const fullHist = Array.isArray(cr.history_all) && cr.history_all.length ? cr.history_all : (cr.history_90d || []);
+  let hist = fullHist;
+  if (STATE.csRange !== 'ALL' && fullHist.length) {
+    const yrs = STATE.csRange === '1Y' ? 1 : 3;
+    const lastTs = new Date(fullHist[fullHist.length - 1].date + 'T00:00:00Z').getTime();
+    const cut = lastTs - yrs * 365 * 86400000;
+    hist = fullHist.filter((r) => new Date(r.date + 'T00:00:00Z').getTime() >= cut);
+  }
+  const btcArr = Array.isArray(d.crypto?.btc_history_1y) ? d.crypto.btc_history_1y : [];
+  let bPtr = 0;
+  let lastBtc = null;
+  const btcAligned = hist.map((r) => {
+    while (bPtr < btcArr.length && btcArr[bPtr].date <= r.date) {
+      lastBtc = btcArr[bPtr].close;
+      bPtr++;
+    }
+    return lastBtc;
+  });
+  const metaEl = document.getElementById('cs-hist-meta');
+  if (metaEl && hist.length) {
+    metaEl.textContent = `${hist[0].date} ~ ${hist[hist.length - 1].date}（共 ${hist.length} 筆｜左軸：指數 ／ 右軸：BTC 價格）`;
+  }
   const ch = fcChart('cs-history-chart');
   if (ch) {
     if (!hist.length) ch.clear();
     else ch.setOption({
       animation: false, backgroundColor: 'transparent', textStyle: { color: '#8b97ad' },
+      legend: { top: 0, textStyle: { color: '#c9d2e3' }, data: ['恐慌貪婪', 'BTC 價格'] },
       tooltip: { trigger: 'axis', backgroundColor: '#121722', borderColor: '#222b3d', textStyle: { color: '#e8edf5' } },
-      grid: { left: 40, right: 20, top: 24, bottom: 56 },
+      grid: { left: 42, right: 60, top: 38, bottom: 56 },
       dataZoom: [{ type: 'inside' }, { type: 'slider', height: 18, bottom: 8, borderColor: '#222b3d', textStyle: { color: '#8b97ad' } }],
       xAxis: { type: 'category', data: hist.map((r) => r.date), axisLine: { lineStyle: { color: '#222b3d' } }, axisLabel: { color: '#8b97ad' } },
-      yAxis: { type: 'value', min: 0, max: 100, splitLine: { lineStyle: { color: '#1b2333' } }, axisLabel: { color: '#8b97ad' } },
+      yAxis: [
+        { type: 'value', min: 0, max: 100, splitLine: { lineStyle: { color: '#1b2333' } }, axisLabel: { color: '#8b97ad' } },
+        { type: 'value', scale: true, splitLine: { show: false }, axisLabel: { color: '#8b97ad', formatter: (v) => '$' + (v / 1000).toFixed(0) + 'k' } },
+      ],
       visualMap: { show: false, dimension: 1, pieces: [{ lte: 20, color: '#dc2626' }, { gt: 20, lte: 40, color: '#fb923c' }, { gt: 40, lte: 60, color: '#94a3b8' }, { gt: 60, lte: 80, color: '#84cc16' }, { gt: 80, color: '#22c55e' }], seriesIndex: 0 },
-      series: [{ name: '恐慌貪婪', type: 'line', data: hist.map((r) => [r.date, r.score]), smooth: true, showSymbol: false, lineStyle: { width: 2.2 },
-        markLine: { silent: true, symbol: 'none', label: { color: '#8b97ad' }, lineStyle: { type: 'dashed', color: '#364561' }, data: [{ yAxis: 20 }, { yAxis: 40 }, { yAxis: 60 }, { yAxis: 80 }] } }],
+      series: [
+        { name: '恐慌貪婪', type: 'line', data: hist.map((r) => [r.date, r.score]), smooth: hist.length <= 250, showSymbol: false, lineStyle: { width: 1.8 },
+          markLine: { silent: true, symbol: 'none', label: { position: 'insideStartTop', color: '#8b97ad', fontSize: 10 }, lineStyle: { type: 'dashed', color: '#364561' }, data: [{ yAxis: 20 }, { yAxis: 40 }, { yAxis: 60 }, { yAxis: 80 }] } },
+        { name: 'BTC 價格', type: 'line', yAxisIndex: 1, data: btcAligned, showSymbol: false, lineStyle: { color: '#f5c451', width: 1.6 } },
+      ],
     }, true);
   }
   cryptoMajors(d.crypto).forEach((m) => {
@@ -4597,4 +4881,163 @@ function drawCryptoScoreCharts(d) {
       }],
     }, true);
   });
+}
+
+
+/* =====================================================================
+   v19: US Institutional Chips & Dark Pool (#us-chips)
+   ===================================================================== */
+function renderUsChips(d) {
+  const uc = d?.us_chips;
+  if (!uc) return;
+
+  const spx = Array.isArray(uc.cot_spx) ? uc.cot_spx : [];
+  const lastCot = spx[spx.length - 1];
+  const prevCot = spx[spx.length - 2];
+
+  const amEl = document.getElementById('uc-am-net');
+  const amSub = document.getElementById('uc-am-sub');
+  const levEl = document.getElementById('uc-lev-net');
+  const levSub = document.getElementById('uc-lev-sub');
+  if (lastCot) {
+    const amChg = prevCot ? lastCot.am_net - prevCot.am_net : null;
+    const levChg = prevCot ? lastCot.lev_net - prevCot.lev_net : null;
+    if (amEl) {
+      amEl.textContent = `${lastCot.am_net >= 0 ? '+' : ''}${fmtInt(lastCot.am_net)} 口`;
+      amEl.className = `v mono ${valClass(lastCot.am_net)}`;
+    }
+    if (amSub) amSub.textContent = `${lastCot.date} ｜ 週變動 ${amChg !== null ? (amChg >= 0 ? '+' : '') + fmtInt(amChg) : '--'}`;
+    if (levEl) {
+      levEl.textContent = `${lastCot.lev_net >= 0 ? '+' : ''}${fmtInt(lastCot.lev_net)} 口`;
+      levEl.className = `v mono ${valClass(lastCot.lev_net)}`;
+    }
+    if (levSub) levSub.textContent = `${lastCot.date} ｜ 週變動 ${levChg !== null ? (levChg >= 0 ? '+' : '') + fmtInt(levChg) : '--'}`;
+  }
+
+  const dg = Array.isArray(uc.dix_gex) ? uc.dix_gex : [];
+  const lastDg = dg[dg.length - 1];
+  const dixEl = document.getElementById('uc-dix');
+  const dixSub = document.getElementById('uc-dix-sub');
+  const gexEl = document.getElementById('uc-gex');
+  const cnnSub = document.getElementById('uc-cnn-sub');
+  const badge = document.getElementById('us-chips-badge');
+  if (lastDg) {
+    if (dixEl) {
+      dixEl.textContent = `${lastDg.dix.toFixed(1)}%`;
+      dixEl.style.color = lastDg.dix >= 45 ? 'var(--pos)' : lastDg.dix <= 40 ? 'var(--neg)' : 'var(--gold)';
+    }
+    if (dixSub) {
+      dixSub.textContent = lastDg.dix >= 45 ? `${lastDg.date}・機構暗池逢低承接 (≥45%)` : lastDg.dix <= 40 ? `${lastDg.date}・暗池買盤偏弱 (<40%)` : `${lastDg.date}・暗池中性水位`;
+    }
+    if (gexEl) {
+      gexEl.textContent = `${lastDg.gex_b >= 0 ? '+' : '-'}$${Math.abs(lastDg.gex_b).toFixed(2)}B`;
+      gexEl.className = `v mono ${valClass(lastDg.gex_b)}`;
+    }
+    if (badge) badge.textContent = `DIX ${lastDg.dix.toFixed(1)}% ｜ GEX ${lastDg.gex_b >= 0 ? '+' : ''}$${lastDg.gex_b.toFixed(1)}B`;
+  }
+  if (cnnSub && uc.cnn_fg) {
+    cnnSub.textContent = `CNN 恐慌貪婪 ${uc.cnn_fg.score} (${uc.cnn_fg.label})`;
+  }
+
+  const tb = document.querySelector('#uc-insider-table tbody');
+  if (tb) {
+    const rows = Array.isArray(uc.cluster_buys) ? uc.cluster_buys : [];
+    tb.innerHTML = rows.length
+      ? rows
+          .map(
+            (r) => `<tr>
+            <td class="mono">${escapeHtml(r.trade_date || r.filing_date)}</td>
+            <td><a href="https://finviz.com/quote.ashx?t=${encodeURIComponent(r.ticker)}" target="_blank" rel="noopener noreferrer" style="color:var(--gold);font-weight:700;text-decoration:none">${escapeHtml(r.ticker)} ↗</a></td>
+            <td>${escapeHtml(r.company)}</td>
+            <td class="mono">${r.insiders} 人</td>
+            <td class="mono">${escapeHtml(r.price)}</td>
+            <td class="mono pos">${escapeHtml(r.delta_own)}</td>
+            <td class="mono pos">${escapeHtml(r.value)}</td>
+          </tr>`
+          )
+          .join('')
+      : '<tr><td colspan="7">資料更新中</td></tr>';
+  }
+
+  if (STATE.page === 'us-chips') {
+    requestAnimationFrame(() => drawUsChipsCharts(d));
+  }
+}
+
+function drawUsChipsCharts(d) {
+  drawUsCotChart(d);
+  drawUsDixChart(d);
+}
+
+function drawUsCotChart(d) {
+  const ch = fcChart('uc-cot-chart');
+  if (!ch) return;
+  const uc = d?.us_chips;
+  const isNq = STATE.usCotSym === 'nq';
+  const rows = isNq ? (uc?.cot_nq || []) : (uc?.cot_spx || []);
+  const metaEl = document.getElementById('uc-cot-meta');
+  if (metaEl && rows.length) {
+    metaEl.textContent = `${isNq ? '那斯達克 100 (NQ)' : '標普 500 (ES)'}｜${rows[0].date} ~ ${rows[rows.length - 1].date}（共 ${rows.length} 週）`;
+  }
+  if (!rows.length) { ch.clear(); return; }
+  const colors = getColors();
+  ch.setOption({
+    animation: false,
+    backgroundColor: 'transparent',
+    textStyle: { color: '#8b97ad' },
+    legend: { top: 0, textStyle: { color: '#c9d2e3' } },
+    tooltip: { trigger: 'axis', backgroundColor: '#121722', borderColor: '#222b3d', textStyle: { color: '#e8edf5' } },
+    grid: { left: 72, right: 24, top: 40, bottom: 56 },
+    dataZoom: [{ type: 'inside' }, { type: 'slider', height: 18, bottom: 8, borderColor: '#222b3d', textStyle: { color: '#8b97ad' } }],
+    xAxis: { type: 'category', data: rows.map((r) => r.date), axisLine: { lineStyle: { color: '#222b3d' } }, axisLabel: { color: '#8b97ad' } },
+    yAxis: { type: 'value', scale: true, splitLine: { lineStyle: { color: '#1b2333' } }, axisLabel: { color: '#8b97ad', formatter: (v) => (v / 1000).toFixed(0) + 'k' } },
+    series: [
+      { name: '資產管理機構淨部位 (Asset Mgr)', type: 'line', data: rows.map((r) => r.am_net), showSymbol: false, lineStyle: { color: colors.pos, width: 2 }, areaStyle: { color: 'rgba(34,197,94,0.10)' } },
+      { name: '避險基金淨部位 (Leveraged Funds)', type: 'line', data: rows.map((r) => r.lev_net), showSymbol: false, lineStyle: { color: '#f5c451', width: 2 } },
+    ],
+  }, true);
+}
+
+function drawUsDixChart(d) {
+  const ch = fcChart('uc-dix-chart');
+  if (!ch) return;
+  const rows = d?.us_chips?.dix_gex || [];
+  const isGex = STATE.usDixMode === 'gex';
+  const metaEl = document.getElementById('uc-dix-meta');
+  if (metaEl && rows.length) {
+    metaEl.textContent = `${rows[0].date} ~ ${rows[rows.length - 1].date}（${isGex ? '正 GEX 壓縮波動／負 GEX 易急漲急跌' : 'DIX ≥ 45% 機構暗池承接'}）`;
+  }
+  if (!rows.length) { ch.clear(); return; }
+  const colors = getColors();
+  ch.setOption({
+    animation: false,
+    backgroundColor: 'transparent',
+    textStyle: { color: '#8b97ad' },
+    legend: { top: 0, textStyle: { color: '#c9d2e3' } },
+    tooltip: { trigger: 'axis', backgroundColor: '#121722', borderColor: '#222b3d', textStyle: { color: '#e8edf5' } },
+    grid: { left: 56, right: 62, top: 40, bottom: 56 },
+    dataZoom: [{ type: 'inside' }, { type: 'slider', height: 18, bottom: 8, borderColor: '#222b3d', textStyle: { color: '#8b97ad' } }],
+    xAxis: { type: 'category', data: rows.map((r) => r.date), axisLine: { lineStyle: { color: '#222b3d' } }, axisLabel: { color: '#8b97ad' } },
+    yAxis: [
+      { type: 'value', scale: true, splitLine: { lineStyle: { color: '#1b2333' } }, axisLabel: { color: '#8b97ad', formatter: (v) => (isGex ? `$${v}B` : `${v}%`) } },
+      { type: 'value', scale: true, splitLine: { show: false }, axisLabel: { color: '#8b97ad' } },
+    ],
+    series: [
+      isGex
+        ? {
+            name: 'GEX Gamma 曝險 ($B)',
+            type: 'bar',
+            data: rows.map((r) => ({ value: r.gex_b, itemStyle: { color: r.gex_b >= 0 ? colors.pos : colors.neg } })),
+          }
+        : {
+            name: 'DIX 暗池指數 (%)',
+            type: 'line',
+            data: rows.map((r) => r.dix),
+            showSymbol: false,
+            lineStyle: { color: '#38bdf8', width: 1.8 },
+            markLine: { silent: true, symbol: 'none', label: { position: 'insideStartTop', color: '#f5c451', fontSize: 10, formatter: '45% 承接線' }, lineStyle: { type: 'dashed', color: '#f5c451' }, data: [{ yAxis: 45 }] },
+          },
+      { name: 'S&P 500', type: 'line', yAxisIndex: 1, data: rows.map((r) => r.spx), showSymbol: false, lineStyle: { color: '#f5c451', width: 1.8 } },
+    ],
+  }, true);
 }
