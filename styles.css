@@ -626,6 +626,38 @@ body {
 .maint-zone.safe { width: 33%; background: #22c55e; border-radius: 0 999px 999px 0; }
 
 /* Section 4: Macro */
+.macro-chart-card { margin-bottom: 16px; }
+.macro-chart-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.macro-chart-val {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--gold);
+}
+.macro-chart-thresh {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.thresh-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: 'JetBrains Mono', monospace;
+}
+.thresh-chip.warn { background: rgba(245, 196, 81, 0.14); color: var(--gold); border: 1px solid rgba(245, 196, 81, 0.35); }
+.thresh-chip.danger { background: rgba(239, 68, 68, 0.14); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35); }
+
+.macro-chart-stage { position: relative; width: 100%; height: 370px; }
+#macro-history-chart { width: 100%; height: 100%; }
+
 .macro-grid {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
@@ -636,15 +668,151 @@ body {
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 14px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, transform 0.15s, box-shadow 0.15s;
+}
+.macro-card:hover {
+  background: var(--bg-card-hover);
+  border-color: #364561;
+  transform: translateY(-1px);
+}
+.macro-card.active {
+  border-color: var(--gold);
+  background: rgba(245, 196, 81, 0.06);
+  box-shadow: 0 0 0 1px rgba(245, 196, 81, 0.3), 0 6px 20px rgba(245, 196, 81, 0.08);
 }
 .macro-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
 .macro-name { font-size: 12px; color: var(--text-dim); font-weight: 600; }
+.macro-card.active .macro-name { color: var(--gold); }
 .lamp { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
 .lamp.green { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
 .lamp.yellow { background: #f5c451; box-shadow: 0 0 8px #f5c451; }
 .lamp.red { background: #ef4444; box-shadow: 0 0 8px #ef4444; }
 .macro-val { font-size: 21px; font-weight: 700; color: #fff; }
 .macro-sub { font-size: 11.5px; color: var(--text-dim); margin-top: 4px; }
+
+/* Section 5: US FedWatch & Taiwan CBC Rates */
+.rates-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.rates-kpi-card {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rates-kpi-label { font-size: 12px; color: var(--text-dim); font-weight: 600; }
+.rates-kpi-val { font-size: 24px; font-weight: 700; color: var(--gold); line-height: 1.25; }
+.rates-kpi-sub { font-size: 11.5px; color: var(--text-dim); }
+
+.rates-fedwatch-card { margin-bottom: 16px; }
+.fedwatch-summary-pills {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.fw-pill {
+  font-size: 11.5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.fw-pill.gold {
+  background: var(--gold-soft);
+  border-color: var(--border-gold);
+  color: var(--gold);
+  font-weight: 600;
+}
+
+.meeting-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.meeting-pill {
+  background: #0d111a;
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 7px 12px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: 0.15s;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 108px;
+}
+.meeting-pill:hover { border-color: #364561; color: var(--text); }
+.meeting-pill.active {
+  background: var(--gold-soft);
+  border-color: var(--gold);
+  color: var(--gold);
+  box-shadow: 0 0 0 1px rgba(245, 196, 81, 0.25);
+}
+.meeting-pill .mp-date { font-weight: 700; font-size: 12px; }
+.meeting-pill .mp-rate { font-size: 11px; opacity: 0.85; margin-top: 2px; font-family: 'JetBrains Mono', monospace; }
+
+.fedwatch-chart-stage { position: relative; width: 100%; height: 340px; }
+#fedwatch-bar-chart { width: 100%; height: 100%; }
+
+.rates-matrix-card { margin-bottom: 16px; }
+.rates-matrix-table th, .rates-matrix-table td { text-align: center; }
+.rates-matrix-table th:first-child, .rates-matrix-table td:first-child { text-align: left; }
+.rates-matrix-table tbody tr { cursor: pointer; transition: background 0.12s; }
+.rates-matrix-table tbody tr.active-row {
+  outline: 1px solid var(--gold);
+  background: rgba(245, 196, 81, 0.08);
+}
+.prob-cell {
+  border-radius: 4px;
+  transition: background 0.15s;
+}
+.prob-cell.zero { color: rgba(139, 151, 173, 0.38); }
+.prob-cell.top-prob { font-weight: 700; color: #fff; }
+.current-bucket-th {
+  color: var(--gold) !important;
+  border-bottom: 2px solid var(--gold) !important;
+}
+
+.rates-dual-grid {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.rates-sub-chart-stage { position: relative; width: 100%; height: 330px; }
+#rates-path-chart, #cbc-probs-chart { width: 100%; height: 100%; }
+
+.rates-insight-banner {
+  border-color: var(--border-gold);
+  background: linear-gradient(135deg, rgba(245, 196, 81, 0.07), rgba(18, 23, 34, 0.96) 55%);
+}
+.rates-insight-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.rates-insight-title { font-size: 14px; font-weight: 700; color: var(--gold); }
+.rates-insight-body {
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.7;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rates-insight-body strong { color: var(--gold); }
 
 /* Footer */
 .footer {
@@ -660,14 +828,16 @@ body {
 
 /* Responsive */
 @media (max-width: 1100px) {
-  .bottom-grid, .futures-grid { grid-template-columns: 1fr; }
-  .kpi-grid-5, .macro-grid { grid-template-columns: repeat(2, 1fr); }
+  .bottom-grid, .futures-grid, .rates-dual-grid { grid-template-columns: 1fr; }
+  .kpi-grid-5, .macro-grid, .rates-kpi-grid { grid-template-columns: repeat(2, 1fr); }
 }
 @media (max-width: 640px) {
   .ema-pills { grid-template-columns: repeat(2, 1fr); }
   .benchmark-strip { grid-template-columns: 1fr; }
-  .kpi-grid-5, .macro-grid { grid-template-columns: 1fr; }
+  .kpi-grid-5, .macro-grid, .rates-kpi-grid { grid-template-columns: 1fr; }
   .dca-row { grid-template-columns: 1fr; }
   .dca-range, .dca-dist { text-align: left; }
   .fut-chart-stage { height: 340px; }
+  .macro-chart-stage { height: 300px; }
+  .fedwatch-chart-stage, .rates-sub-chart-stage { height: 290px; }
 }
