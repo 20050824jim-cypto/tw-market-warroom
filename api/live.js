@@ -604,6 +604,128 @@ function withTimeout(promise, ms) {
   return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
 }
 
+// ===== Home 4-Market Sparklines + VIP / Trump Truth Patch =====
+const TRUMP_MACRO_RE = /tariff|trade|china|iran|russia|ukraine|israel|taiwan|fed|federal reserve|powell|interest rate|inflation|economy|oil|energy|dollar|treasury|debt|tax|sanction|ceasefire|nuclear|semiconductor|chip|export control|jobs|gdp|opec|market|stock|crypto|bitcoin/i;
+const TRUMP_NOISE_RE = /\bgolf\b|\bbirthday\b|\bendorsement\b|foxnews|happy birthday|merry christmas|happy easter/i;
+
+function stripHtmlLive(s) {
+  return decodeHtmlEntities(String(s || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+}
+
+async function translateToZhTwLive(text) {
+  const q = String(text || '').trim().slice(0, 200);
+  if (!q) return '';
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-TW&dt=t&q=${encodeURIComponent(q)}`;
+    const j = await fetchJSON(url, 2500);
+    if (Array.isArray(j?.[0])) {
+      const translated = j[0].map((seg) => (Array.isArray(seg) ? seg[0] : '')).join('').trim();
+      if (translated) return translated;
+    }
+  } catch {}
+  return q;
+}
+
+async function buildHomeMarketsPatch() {
+  const specs = [
+    { key: 'twii', name: '加權指數', sub: 'TAIEX', symbol: '^TWII', jump: 'institutional' },
+    { key: 'spx', name: '標普 500', sub: 'S&P 500', symbol: '^GSPC', jump: 'macro' },
+    { key: 'ixic', name: '那斯達克', sub: 'NASDAQ', symbol: '^IXIC', jump: 'macro' },
+    { key: 'btc', name: '比特幣', sub: 'BTC / USD', symbol: 'BTC-USD', jump: 'crypto-etf' },
+  ];
+  const res = await Promise.allSettled(specs.map((s) => yahooQuoteCompact(s.symbol, '3mo')));
+  const out = [];
+  specs.forEach((meta, i) => {
+    const r = res[i];
+    if (r.status !== 'fulfilled' || !Array.isArray(r.value) || r.value.length < 2) return;
+    const rows = r.value;
+    const last = rows[rows.length - 1];
+    const prev = rows[rows.length - 2];
+    out.push({
+      key: meta.key,
+      name: meta.name,
+      sub: meta.sub,
+      symbol: meta.symbol,
+      jump: meta.jump,
+      price: round(last.close, 2),
+      change: round(last.close - prev.close, 2),
+      change_pct: prev.close > 0 ? round(((last.close - prev.close) / prev.close) * 100, 2) : 0,
+      date: last.date,
+      spark: rows.slice(-45).map((x) => ({ date: x.date, value: round(x.close, 2) })),
+    });
+  });
+  return out.length > 0 ? out : null;
+}
+
+async function fetchVipLive() {
+  const fetchTruth = async () => {
+    const xml = await fetchText('https://trumpstruth.org/feed', 3500);
+    const raw = [];
+    for (const m of String(xml || '').matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)) {
+      const b = m[1];
+      const titleRaw = stripHtmlLive(b.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1]);
+      const descRaw = stripHtmlLive(b.match(/<description\b[^>]*>([\s\S]*?)<\/description>/i)?.[1]);
+      const link = decodeHtmlEntities(b.match(/<link\b[^>]*>([\s\S]*?)<\/link>/i)?.[1] || '').trim();
+      const pubRaw = decodeHtmlEntities(b.match(/<pubDate\b[^>]*>([\s\S]*?)<\/pubDate>/i)?.[1] || '').trim();
+      const body = (descRaw.length > titleRaw.length ? descRaw : titleRaw).replace(/https?:\/\/\S+/g, '').trim();
+      if (!body || body.length < 18 || TRUMP_NOISE_RE.test(body)) continue;
+      const d = pubRaw ? new Date(pubRaw) : new Date();
+      raw.push({ body, isMacro: TRUMP_MACRO_RE.test(body), url: link || 'https://trumpstruth.org/', published_at: Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString() });
+      if (raw.length >= 20) break;
+    }
+    const macro = raw.filter((x) => x.isMacro).slice(0, 3);
+    const picked = macro.length >= 2 ? macro : [...macro, ...raw.filter((x) => !x.isMacro)].slice(0, 3);
+    return Promise.all(picked.map(async (it) => {
+      const zh = await translateToZhTwLive(it.body.slice(0, 170));
+      return {
+        tag: '川普 Truth',
+        cat: 'trump',
+        color: '#ef4444',
+        title: zh.length > 110 ? zh.slice(0, 108) + '…' : zh,
+        source: 'Truth Social',
+        url: it.url,
+        published_at: it.published_at,
+      };
+    }));
+  };
+  const fetchGn = async (q, tag, cat, color) => {
+    const xml = await fetchText(`https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`, 3500);
+    const items = [];
+    for (const m of String(xml || '').matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)) {
+      const b = m[1];
+      const fullTitle = stripHtmlLive(b.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1]);
+      const link = decodeHtmlEntities(b.match(/<link\b[^>]*>([\s\S]*?)<\/link>/i)?.[1] || '').trim();
+      const pubRaw = decodeHtmlEntities(b.match(/<pubDate\b[^>]*>([\s\S]*?)<\/pubDate>/i)?.[1] || '').trim();
+      if (!fullTitle || !link) continue;
+      const parts = fullTitle.split(' - ');
+      const source = parts.length > 1 ? parts.pop().trim() : 'Google News';
+      const title = parts.join(' - ').trim() || fullTitle;
+      const d = pubRaw ? new Date(pubRaw) : new Date();
+      items.push({ tag, cat, color, title, source, url: link, published_at: Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString() });
+      if (items.length >= 3) break;
+    }
+    return items;
+  };
+  const results = await Promise.allSettled([
+    fetchTruth(),
+    fetchGn('(馬斯克 OR "Elon Musk") (發文 OR 貼文 OR X平台 OR 推特 OR 警告 OR 星鏈 OR AI OR 美國 OR 政府) when:4d', '馬斯克・X', 'musk', '#38bdf8'),
+    fetchGn('(川普 OR 貝森特 OR 白宮) (關稅 OR 聯準會 OR 伊朗 OR 俄烏 OR 美債 OR 美元 OR 貿易) when:3d', '川普/白宮', 'trump', '#ef4444'),
+    fetchGn('(鮑爾 OR 華勒 OR 達里歐 OR 巴菲特 OR 戴蒙 OR 阿克曼 OR 橋水 OR 貝森特) (降息 OR 升息 OR 通膨 OR 美債 OR 美元 OR 經濟 OR 警告) when:4d', 'Fed/華爾街', 'fed', '#f5c451'),
+    fetchGn('(黃仁勳 OR 奧特曼 OR OpenAI OR 蘇姿丰) (晶片 OR AI OR 出口管制 OR 國會 OR 談話 OR 發文) when:3d', '科技巨頭', 'tech', '#a78bfa'),
+  ]);
+  const combined = results.flatMap((r) => (r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : []));
+  const seen = new Set();
+  const deduped = [];
+  for (const it of combined) {
+    const k = it.title.slice(0, 26);
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    deduped.push(it);
+  }
+  deduped.sort((a, b) => b.published_at.localeCompare(a.published_at));
+  return deduped.length > 0 ? deduped.slice(0, 14) : null;
+}
+
 function isFreshRequest(req) {
   if (req?.query?.fresh === '1') return true;
   if (typeof req?.url === 'string' && req.url.includes('?')) {
@@ -643,6 +765,8 @@ export default async function handler(req, res) {
     goldRes,
     newsRes,
     fearCryptoRes,
+    homeMarketsRes,
+    vipRes,
     ...restResults
   ] = await Promise.allSettled([
     fetchYahooSeries('^TWII', '1mo', '1d', true),
@@ -677,6 +801,8 @@ export default async function handler(req, res) {
     fetchYahooSeries('GC=F', '5d', '1d'),
     fetchFinancialNews(),
     withTimeout(buildFearCryptoPatch(), 5500),
+    withTimeout(buildHomeMarketsPatch(), 4500),
+    withTimeout(fetchVipLive(), 5000),
     ...bfiPromises,
     ...zqPromises,
   ]);
@@ -843,6 +969,8 @@ export default async function handler(req, res) {
       : null;
 
   const fear_crypto_patch = fearCryptoRes.status === 'fulfilled' ? fearCryptoRes.value : null;
+  const home_markets_patch = homeMarketsRes.status === 'fulfilled' ? homeMarketsRes.value : null;
+  const vip_patch = vipRes.status === 'fulfilled' ? vipRes.value : null;
 
   // 6. Headers & JSON response
   const cacheControl = isFreshRequest(req)
@@ -861,5 +989,7 @@ export default async function handler(req, res) {
     rates_patch,
     news_patch,
     fear_crypto_patch,
+    home_markets_patch,
+    vip_patch,
   });
 }
