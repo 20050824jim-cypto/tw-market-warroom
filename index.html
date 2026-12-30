@@ -1090,17 +1090,22 @@
       <div class="card chart-card">
         <div class="chart-toolbar">
           <div>
-            <span class="card-label">🏦 美國比特幣現貨 ETF 總淨流入／流出 vs BTC 價格</span>
-            <span class="card-hint" id="btc-etf-flow-meta">2024 上市以來每月淨流入（完整歷史）</span>
+            <span class="card-label">比特幣現貨ETF淨流入流出 (USD)</span>
+            <span class="card-hint" id="btc-etf-flow-meta"></span>
           </div>
           <div class="toolbar-right">
-            <label class="chk-label" style="font-size:12px"><input type="checkbox" id="chk-etf-cum" checked /> 疊加累計淨流入 ($B)</label>
-            <div class="btn-group" id="btc-etf-flow-btns">
-              <button type="button" class="seg-btn" data-etfflow="30d">90D (日)</button>
-              <button type="button" class="seg-btn" data-etfflow="1y">1Y (週)</button>
-              <button type="button" class="seg-btn active" data-etfflow="all">全部 (月)</button>
-              <button type="button" class="seg-btn" data-etfflow="aum">總資產 AUM</button>
+            <div class="btn-group" id="btc-etf-metric-btns">
+              <button type="button" class="seg-btn active" data-etfmetric="flow">流入/流出 (USD)</button>
+              <button type="button" class="seg-btn" data-etfmetric="aum">資產管理規模</button>
+              <button type="button" class="seg-btn" data-etfmetric="mcap">市值</button>
+              <button type="button" class="seg-btn" data-etfmetric="vol">成交額</button>
             </div>
+            <select id="btc-etf-range-select" class="ctrl-select" aria-label="ETF 時間範圍">
+              <option value="all" selected>全部</option>
+              <option value="1y">1年 (週)</option>
+              <option value="90d">90日 (日)</option>
+              <option value="30d">30日 (日)</option>
+            </select>
           </div>
         </div>
         <div class="fg-chart crypto-btc-chart" id="btc-etf-flow-chart"></div>
