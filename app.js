@@ -14,7 +14,8 @@ let CHART_ROWS = [];
 let yBounds = [null, null, null];
 
 const STATE = {
-  page: 'bottom',      // bottom | institutional | futures | macro | fed | cbc
+  page: 'home',        // home | bottom | institutional | futures | cbc | macro | fed
+  newsCat: 'all',      // all | 台股 | 美股總經
   series: 'total',     // foreign | trust | dealer_total | total
   gran: 'day',         // day | week | month
   range: 132,          // number of daily bars before aggregation
@@ -32,43 +33,100 @@ const STATE = {
   fedTab: 'current',   // current | compare | probabilities | aggregated | historical | downloads | prior_hikes | dot_chart | dot_table
 };
 
-const VALID_PAGES = ['bottom', 'institutional', 'futures', 'macro', 'fed', 'cbc'];
+const VALID_PAGES = ['home', 'bottom', 'institutional', 'futures', 'cbc', 'macro', 'fed'];
+const MARKET_MAP = {
+  home: 'home',
+  bottom: 'tw',
+  institutional: 'tw',
+  futures: 'tw',
+  cbc: 'tw',
+  macro: 'us',
+  fed: 'us',
+};
 
 function switchPage(page, updateHash = true) {
-  let req = page;
+  let req = (page || '').trim().toLowerCase();
   let redirectedFromRates = false;
   if (req === 'rates') {
     req = 'fed';
     redirectedFromRates = true;
+  } else if (req === 'tw') {
+    req = 'bottom';
+  } else if (req === 'us') {
+    req = 'macro';
   }
-  const target = VALID_PAGES.includes(req) ? req : 'bottom';
+  const target = VALID_PAGES.includes(req) ? req : 'home';
+  const market = MARKET_MAP[target] || 'home';
   STATE.page = target;
-  document.querySelectorAll('#page-nav .nav-pill').forEach((el) => {
-    el.classList.toggle('active', el.dataset.page === target);
+
+  // 1. Primary 3-pill nav
+  document.querySelectorAll('#primary-nav .primary-pill').forEach((el) => {
+    el.classList.toggle('active', el.dataset.market === market);
   });
+
+  // 2. Contextual sub-nav (hidden on #home, shown only in TW / US)
+  const subNav = document.getElementById('sub-nav');
+  if (subNav) {
+    if (market === 'home') {
+      subNav.hidden = true;
+    } else {
+      subNav.hidden = false;
+      subNav.querySelectorAll('.sub-nav-group').forEach((grp) => {
+        grp.classList.toggle('active', grp.dataset.group === market);
+      });
+      subNav.querySelectorAll('.nav-pill').forEach((el) => {
+        el.classList.toggle('active', el.dataset.page === target);
+      });
+    }
+  }
+
+  // 3. Active page section
   document.querySelectorAll('.panel-section[data-page]').forEach((sec) => {
     sec.classList.toggle('page-active', sec.dataset.page === target);
   });
+
+  // 4. Hash sync
   if (redirectedFromRates) {
     history.replaceState(null, '', '#fed');
   } else if (updateHash && window.location.hash !== `#${target}`) {
     history.pushState(null, '', `#${target}`);
   }
   window.scrollTo({ top: 0, behavior: 'instant' });
+
+  // 5. Render & resize ECharts cleanly after section becomes visible
   if (target === 'institutional' && RAW_DATA) {
-    requestAnimationFrame(() => renderInstChart(RAW_DATA));
+    requestAnimationFrame(() => {
+      renderInstChart(RAW_DATA);
+      setTimeout(() => INST_CHART && INST_CHART.resize(), 60);
+    });
   }
   if (target === 'futures' && RAW_DATA) {
-    requestAnimationFrame(() => renderFuturesTxChart(RAW_DATA));
+    requestAnimationFrame(() => {
+      renderFuturesTxChart(RAW_DATA);
+      setTimeout(() => FUT_CHART && FUT_CHART.resize(), 60);
+    });
   }
   if (target === 'macro' && RAW_DATA) {
-    requestAnimationFrame(() => renderMacroChart(RAW_DATA));
+    requestAnimationFrame(() => {
+      renderMacroChart(RAW_DATA);
+      setTimeout(() => MACRO_CHART && MACRO_CHART.resize(), 60);
+    });
   }
   if (target === 'fed' && RAW_DATA) {
-    requestAnimationFrame(() => renderFedActiveView(RAW_DATA));
+    requestAnimationFrame(() => {
+      renderFedActiveView(RAW_DATA);
+      setTimeout(() => {
+        [FED_CURRENT_CHART, FED_COMPARE_CHART, FED_HIST_CHART, FED_PRIOR_CHART, FED_DOT_CHART].forEach((c) => c && c.resize());
+      }, 60);
+    });
   }
   if (target === 'cbc' && RAW_DATA) {
-    requestAnimationFrame(() => renderCbcCharts(RAW_DATA));
+    requestAnimationFrame(() => {
+      renderCbcCharts(RAW_DATA);
+      setTimeout(() => {
+        [CBC_HIST_CHART, CBC_PATH_CHART, CBC_PROBS_CHART].forEach((c) => c && c.resize());
+      }, 60);
+    });
   }
 }
 
@@ -2630,10 +2688,154 @@ function syncToolbarUI() {
   });
 }
 
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatRelativeTime(isoStr) {
+  if (!isoStr) return '';
+  const ts = Date.parse(isoStr);
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return '剛剛';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} 分鐘前`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} 小時前`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 7) return `${diffDay} 天前`;
+  return new Date(ts).toLocaleDateString('zh-TW', { month: '2-digit', day: '2-digit' });
+}
+
+function renderHome(d) {
+  if (!d) return;
+
+  // 1. TAIEX KPI
+  const s = d.institutional_summary || {};
+  const taiexVal = s.taiex ?? d.technicals?.close;
+  const taiexEl = document.getElementById('pulse-taiex');
+  const taiexChgEl = document.getElementById('pulse-taiex-chg');
+  if (taiexEl) {
+    taiexEl.textContent = Number.isFinite(taiexVal)
+      ? taiexVal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+      : '--';
+    taiexEl.style.color = 'var(--gold)';
+  }
+  if (taiexChgEl) {
+    const chg = s.taiex_change;
+    const chgTxt = fmtSigned(chg, 2);
+    taiexChgEl.innerHTML = `<span class="${valClass(chg)}">${chgTxt}</span><span>｜${escapeHtml(s.date || d.data_date || '')}</span>`;
+  }
+
+  // 2. Foreign TX Futures Net OI KPI
+  const f = d.futures_chips || {};
+  const txEl = document.getElementById('pulse-tx-net');
+  const txSubEl = document.getElementById('pulse-tx-sub');
+  if (txEl) {
+    txEl.textContent = Number.isFinite(f.tx_foreign_net) ? `${fmtInt(f.tx_foreign_net)} 口` : '--';
+    txEl.className = `pulse-val mono ${valClass(f.tx_foreign_net)}`;
+  }
+  if (txSubEl) {
+    const mtxTxt = Number.isFinite(f.mtx_retail_ratio) ? fmtSigned(f.mtx_retail_ratio, 1, '%') : '--';
+    txSubEl.textContent = `小台散戶多空比 ${mtxTxt}`;
+  }
+
+  // 3. Fed Next Meeting Hike Probability KPI
+  const fed = d.rates?.fed;
+  const fedLabelEl = document.getElementById('pulse-fed-label');
+  const fedProbEl = document.getElementById('pulse-fed-prob');
+  const fedSubEl = document.getElementById('pulse-fed-sub');
+  if (fed && Array.isArray(fed.meetings) && fed.meetings.length > 0) {
+    const nextM = fed.meetings[0];
+    const curLow = Array.isArray(fed.current_range_bps) ? fed.current_range_bps[0] : 375;
+    let hikeProb = 0;
+    let cutProb = 0;
+    for (const [bKey, pVal] of Object.entries(nextM.probs || {})) {
+      const bLow = parseInt(String(bKey).split('-')[0], 10);
+      if (Number.isFinite(bLow)) {
+        if (bLow > curLow) hikeProb += Number(pVal) || 0;
+        else if (bLow < curLow) cutProb += Number(pVal) || 0;
+      }
+    }
+    if (fedLabelEl) fedLabelEl.textContent = `Fed 下次升息機率 (${nextM.label || nextM.date})`;
+    if (fedProbEl) {
+      fedProbEl.textContent = `${hikeProb.toFixed(1)}%`;
+      fedProbEl.style.color = hikeProb >= 50 ? '#fb923c' : 'var(--cyan)';
+    }
+    if (fedSubEl) {
+      const impliedTxt = Number.isFinite(nextM.implied_rate) ? `${nextM.implied_rate.toFixed(2)}%` : '--';
+      fedSubEl.textContent = `隱含利率 ${impliedTxt} ｜ 降息 ${cutProb.toFixed(1)}%`;
+    }
+  }
+
+  // 4. VIX Risk Light KPI
+  const vix = d.macro?.vix;
+  const vixEl = document.getElementById('pulse-vix');
+  const vixSubEl = document.getElementById('pulse-vix-sub');
+  if (vix && Number.isFinite(vix.value)) {
+    const v = vix.value;
+    const lamp = v >= 30 ? 'red' : v >= 20 ? 'yellow' : 'green';
+    const desc = v >= 30 ? '高度恐慌・警戒' : v >= 20 ? '波動偏高・留意' : '低波平穩・安全';
+    if (vixEl) vixEl.textContent = v.toFixed(2);
+    if (vixSubEl) vixSubEl.innerHTML = `<span class="lamp ${lamp}"></span><span>${desc}</span>`;
+  }
+
+  renderHomeNews(d);
+}
+
+function renderHomeNews(d) {
+  const listEl = document.getElementById('home-news-list');
+  const metaEl = document.getElementById('home-news-meta');
+  if (!listEl) return;
+
+  const allItems = Array.isArray(d?.news) ? d.news : [];
+  const filtered = STATE.newsCat === 'all'
+    ? allItems
+    : allItems.filter((it) => it.category === STATE.newsCat);
+
+  if (metaEl) {
+    metaEl.textContent = allItems.length > 0
+      ? `即時彙整 ${allItems.length} 則台美股與總經重點快訊`
+      : '即時彙整台股與美股總經重點快訊';
+  }
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<div class="news-empty">${allItems.length === 0 ? '目前暫無財經新聞資料，請稍後點擊右上角重新讀取。' : '此分類目前沒有最新新聞。'}</div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered
+    .map((it) => {
+      const safeUrl = /^https?:\/\//i.test(it.url || '') ? it.url : '#';
+      const cat = it.category || '財經';
+      const catCls = cat === '台股' ? 'tw' : 'us';
+      const relTime = formatRelativeTime(it.published_at);
+      return `
+        <a class="news-item" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">
+          <div class="news-item-left">
+            <span class="news-cat-pill ${catCls}">${escapeHtml(cat)}</span>
+            <span class="news-title">${escapeHtml(it.title)}</span>
+          </div>
+          <div class="news-item-right mono">
+            <span>${escapeHtml(it.source || '財經快訊')}</span>
+            ${relTime ? `<span>· ${escapeHtml(relTime)}</span>` : ''}
+            <span class="news-ext">↗</span>
+          </div>
+        </a>`;
+    })
+    .join('');
+}
+
 function renderAll() {
   if (!RAW_DATA) return;
   const upd = new Date(RAW_DATA.updated_at).toLocaleString('zh-TW', { hour12: false });
   document.getElementById('data-date-badge').textContent = `資料基準：${RAW_DATA.data_date} ｜ 同步：${upd}`;
+  renderHome(RAW_DATA);
   renderSection1(RAW_DATA);
   renderKpiCards(RAW_DATA);
   if (STATE.page === 'institutional') {
@@ -2834,6 +3036,11 @@ function mergeLiveData(data, live) {
       const fedMid = (data.rates.fed.current_range_bps[0] + data.rates.fed.current_range_bps[1]) / 200;
       data.rates.taiwan.us_tw_spread = Math.round((fedMid - data.rates.taiwan.current_rate) * 100);
     }
+  }
+
+  // 4.6 Merge live news_patch
+  if (Array.isArray(live.news_patch) && live.news_patch.length > 0) {
+    data.news = live.news_patch;
   }
 
   // 5. Dynamically recalculate bottom_model (checklist, probabilities, SOP awakening) & verified_dip_systems
@@ -3053,20 +3260,67 @@ async function loadData(forceFresh = false) {
 }
 
 function bindEvents() {
-  document.querySelectorAll('#page-nav .nav-pill').forEach((el) => {
+  const brandLink = document.getElementById('brand-home-link');
+  if (brandLink) {
+    brandLink.addEventListener('click', (e) => {
+      e.preventDefault();
+      switchPage('home', true);
+    });
+  }
+
+  document.querySelectorAll('#primary-nav .primary-pill').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.preventDefault();
+      const m = el.dataset.market;
+      const target = m === 'tw' ? 'bottom' : m === 'us' ? 'macro' : 'home';
+      switchPage(target, true);
+    });
+  });
+
+  document.querySelectorAll('#sub-nav .nav-pill').forEach((el) => {
     el.addEventListener('click', (e) => {
       e.preventDefault();
       switchPage(el.dataset.page, true);
     });
   });
 
+  // Homepage interactive jump cards & chips
+  document.querySelectorAll('#sec-home .portal-chip[data-jump]').forEach((chip) => {
+    chip.addEventListener('click', (e) => {
+      e.stopPropagation();
+      switchPage(chip.dataset.jump, true);
+    });
+  });
+  document.querySelectorAll('#sec-home .pulse-card[data-jump], #sec-home .portal-card[data-jump]').forEach((card) => {
+    card.addEventListener('click', () => {
+      switchPage(card.dataset.jump, true);
+    });
+    card.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        switchPage(card.dataset.jump, true);
+      }
+    });
+  });
+
+  // Homepage news filter pills
+  document.querySelectorAll('#news-filter-btns .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      STATE.newsCat = btn.dataset.newsCat || 'all';
+      document.querySelectorAll('#news-filter-btns .seg-btn').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+      });
+      if (RAW_DATA) renderHomeNews(RAW_DATA);
+    });
+  });
+
   window.addEventListener('hashchange', () => {
     const h = window.location.hash.replace('#', '');
-    switchPage(h || 'bottom', false);
+    switchPage(h || 'home', false);
   });
 
   const initHash = window.location.hash.replace('#', '');
-  switchPage(initHash || 'bottom', false);
+  switchPage(initHash || 'home', false);
 
   document.getElementById('color-scheme-select').addEventListener('change', (e) => {
     STATE.scheme = e.target.value;
