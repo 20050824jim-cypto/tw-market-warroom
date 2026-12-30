@@ -136,6 +136,7 @@ async function fetchYahooSeries(symbol, range = '1y', interval = '1d') {
       close: c,
       high: Number.isFinite(highs[i]) ? highs[i] : c,
       low: Number.isFinite(lows[i]) ? lows[i] : c,
+      volume: Number.isFinite((q.volume || [])[i]) ? q.volume[i] : null,
     });
   }
   return {
@@ -970,6 +971,297 @@ function sumLast(series, field, n) {
   return round(slice.reduce((acc, r) => acc + (r[field] || 0), 0), 2);
 }
 
+// ===== Fear & Greed + Crypto helpers =====
+function lin(x, pts) {
+  // pts: ascending [[x, score], ...]; piecewise-linear, clamped
+  if (x === null || x === undefined || !Number.isFinite(x)) return null;
+  if (x <= pts[0][0]) return pts[0][1];
+  for (let i = 1; i < pts.length; i++) {
+    if (x <= pts[i][0]) {
+      const [x0, y0] = pts[i - 1];
+      const [x1, y1] = pts[i];
+      return y0 + ((x - x0) / (x1 - x0)) * (y1 - y0);
+    }
+  }
+  return pts[pts.length - 1][1];
+}
+const clamp100 = (v) => Math.max(0, Math.min(100, v));
+function fgLabel(s) {
+  if (s < 20) return '極度恐慌';
+  if (s < 40) return '恐慌';
+  if (s < 60) return '中立';
+  if (s < 80) return '貪婪';
+  return '極度貪婪';
+}
+function avg(arr) {
+  const v = arr.filter((x) => x !== null && x !== undefined && Number.isFinite(x));
+  return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+}
+const fmtSigned = (v, d = 1, suf = '') => (v >= 0 ? '+' : '') + round(v, d) + suf;
+
+function lastAtOrBefore(sortedRows, date, getter = (r) => r.value) {
+  let lo = 0, hi = sortedRows.length - 1, ans = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (sortedRows[mid].date <= date) { ans = sortedRows[mid]; lo = mid + 1; } else hi = mid - 1;
+  }
+  return ans ? getter(ans) : null;
+}
+
+function twFactorScores({ closes, vix, foreign20, pc, retail }) {
+  const last = closes[closes.length - 1];
+  const s60 = calcSMA(closes, 60);
+  const s200 = calcSMA(closes, 200);
+  const b60 = s60 ? ((last - s60) / s60) * 100 : null;
+  const b200 = s200 ? ((last - s200) / s200) * 100 : null;
+  const m60 = lin(b60, [[-15, 5], [0, 50], [15, 95]]);
+  const m200 = lin(b200, [[-20, 5], [0, 50], [20, 95]]);
+  const rsi = calcRSI(closes, 14);
+  const vixS = lin(vix, [[12, 90], [20, 50], [35, 5]]);
+  const fS = lin(foreign20, [[-1500, 10], [0, 50], [1500, 90]]);
+  return {
+    b60, b200, rsi,
+    momentum: avg([m60, m200]),
+    rsiScore: rsi === null ? null : clamp100(rsi),
+    options: pc === null || pc === undefined ? null : lin(pc, [[40, 10], [100, 50], [150, 90]]),
+    retail: retail === null || retail === undefined ? null : lin(retail, [[-25, 90], [0, 50], [30, 15]]),
+    vixForeign: avg([vixS, fS]),
+  };
+}
+
+function buildTaiwanFearGreed({ twiiRows, instDaily, vixRows, chips, futHist }) {
+  if (!twiiRows || twiiRows.length < 210) return null;
+  const closesAll = twiiRows.map((r) => r.close);
+  const instSorted = instDaily.filter((r) => Number.isFinite(r.foreign));
+  const fHist = (futHist || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+  const history = [];
+  const start = Math.max(200, twiiRows.length - 90);
+  for (let i = start; i < twiiRows.length; i++) {
+    const d = twiiRows[i].date;
+    const win = instSorted.filter((r) => r.date <= d).slice(-20);
+    const f20 = win.length >= 10 ? win.reduce((a, r) => a + r.foreign, 0) : null;
+    const vix = lastAtOrBefore(vixRows, d);
+    const fh = fHist.find((h) => h.date === d);
+    const fs = twFactorScores({
+      closes: closesAll.slice(0, i + 1), vix, foreign20: f20,
+      pc: fh?.pc_ratio ?? null, retail: fh?.mtx_retail_ratio ?? null,
+    });
+    const sc = avg([fs.momentum, fs.rsiScore, fs.options, fs.retail, fs.vixForeign]);
+    if (sc !== null) history.push({ date: d, score: round(sc, 1), taiex: round(twiiRows[i].close, 2) });
+  }
+  const lastIdx = twiiRows.length - 1;
+  const win = instSorted.slice(-20);
+  const f20 = win.length >= 10 ? win.reduce((a, r) => a + r.foreign, 0) : null;
+  const vix = vixRows.length ? vixRows[vixRows.length - 1].value : null;
+  const fs = twFactorScores({
+    closes: closesAll, vix, foreign20: f20, pc: chips.pc_ratio, retail: chips.mtx_retail_ratio,
+  });
+  const factors = [
+    { name: 'momentum', title: '指數動能 (vs 60MA/200MA)', score: round(fs.momentum, 1), value: `60MA ${fmtSigned(fs.b60, 1, '%')} / 200MA ${fmtSigned(fs.b200, 1, '%')}`, note: '高於均線偏貪婪、跌破均線偏恐慌' },
+    { name: 'rsi', title: 'TAIEX RSI(14)', score: round(fs.rsiScore, 1), value: `${round(fs.rsi, 1)}`, note: 'RSI 直接映射 0–100' },
+    { name: 'options', title: '選擇權 P/C Ratio', score: round(fs.options, 1), value: `${chips.pc_ratio}%`, note: '40%→10、100%→50、150%→90；Put 越多越偏樂觀(莊家撐盤)' },
+    { name: 'retail_contrarian', title: '小台散戶多空比 (反向)', score: round(fs.retail, 1), value: `${fmtSigned(chips.mtx_retail_ratio, 2, '%')}`, note: '+30%→15、0%→50、-25%→90；散戶越偏空越偏貪婪' },
+    { name: 'vix_foreign', title: 'VIX ＋ 外資 20 日買賣超', score: round(fs.vixForeign, 1), value: `VIX ${vix} / 外資20D ${f20 === null ? '--' : fmtSigned(f20, 0, '億')}`, note: 'VIX 低、外資買超偏貪婪' },
+  ];
+  const score = round(avg(factors.map((f) => f.score)), 1);
+  if (history.length) history[history.length - 1] = { ...history[history.length - 1], score: history[history.length - 1].score };
+  return { score, label: fgLabel(score), date: twiiRows[lastIdx].date, factors, history_90d: history };
+}
+
+function buildUsFearGreed({ macro, soxRows, dxyRows }) {
+  const vix = macro.vix?.value ?? null;
+  const hy = macro.hy_spread?.value ?? null;
+  const us10y = macro.us10y?.value ?? null;
+  const soxCloses = (soxRows || []).map((r) => r.close);
+  const soxMa = calcSMA(soxCloses, 125);
+  const soxBias = soxMa ? ((soxCloses[soxCloses.length - 1] - soxMa) / soxMa) * 100 : null;
+  const dx = (dxyRows || []).map((r) => r.close);
+  const dxy20 = dx.length > 20 ? ((dx[dx.length - 1] - dx[dx.length - 21]) / dx[dx.length - 21]) * 100 : null;
+  const parts = [
+    { w: 0.3, s: lin(vix, [[12, 90], [20, 50], [35, 5]]) },
+    { w: 0.25, s: lin(hy, [[2.8, 90], [4, 55], [6, 10]]) },
+    { w: 0.25, s: lin(soxBias, [[-15, 10], [0, 50], [15, 90]]) },
+    { w: 0.1, s: lin(us10y, [[3.5, 70], [4.5, 50], [5.5, 20]]) },
+    { w: 0.1, s: lin(dxy20, [[-3, 70], [0, 50], [3, 25]]) },
+  ].filter((p) => p.s !== null);
+  const wsum = parts.reduce((a, p) => a + p.w, 0);
+  if (!wsum) return null;
+  const score = round(parts.reduce((a, p) => a + p.s * p.w, 0) / wsum, 1);
+  return {
+    score, label: fgLabel(score), vix, hy_spread: hy, us10y,
+    sox_bias125_pct: round(soxBias, 1), dxy_20d_pct: round(dxy20, 2),
+    method: 'proxy: VIX 30% / HY spread 25% / SOX vs 125MA 25% / US10Y 10% / DXY 20D 10%',
+    date: macro.vix?.date || null,
+  };
+}
+
+async function fetchCryptoFearGreed() {
+  const j = await fetchJSON('https://api.alternative.me/fng/?limit=90', 8000);
+  const arr = (j?.data || []).map((d) => ({
+    date: new Date(Number(d.timestamp) * 1000).toISOString().slice(0, 10),
+    score: Number(d.value),
+    label_en: d.value_classification,
+  })).filter((d) => Number.isFinite(d.score)).sort((a, b) => a.date.localeCompare(b.date));
+  if (!arr.length) throw new Error('empty crypto F&G');
+  const cur = arr[arr.length - 1];
+  const zh = fgLabel(cur.score);
+  return {
+    score: cur.score, label: zh, label_en: cur.label_en, updated: cur.date,
+    source: 'alternative.me',
+    history_90d: arr.map((d) => ({ date: d.date, score: d.score })),
+  };
+}
+
+function techRating(s) {
+  if (s >= 80) return '強力買入';
+  if (s >= 60) return '買入';
+  if (s >= 40) return '中立';
+  if (s >= 20) return '賣出';
+  return '強力賣出';
+}
+
+function bmsbAt(weekly, date) {
+  const wk = weekly.filter((w) => w.date <= date);
+  if (wk.length < 21) return null;
+  const closes = wk.map((w) => w.close);
+  const sma = calcSMA(closes, 20);
+  const ema = calcEMA(closes, 21);
+  const e = ema[ema.length - 1];
+  return { sma, ema: e, mid: (sma + e) / 2 };
+}
+
+function buildCryptoMajor(symbol, name, daily, weekly) {
+  const rows = daily.rows;
+  const closes = rows.map((r) => r.close);
+  const n = closes.length;
+  if (n < 60) throw new Error(`insufficient ${symbol}`);
+  const price = closes[n - 1];
+  const hi52 = Math.max(...rows.slice(-365).map((r) => r.high));
+  const rsi = calcRSI(closes, 14);
+  const sma20 = calcSMA(closes, 20), sma60 = calcSMA(closes, 60), sma200 = calcSMA(closes, 200);
+  const b = bmsbAt(weekly.rows, rows[n - 1].date);
+  const bmsbDiff = b ? ((price - b.mid) / b.mid) * 100 : null;
+  const ret30 = n > 30 ? ((price - closes[n - 31]) / closes[n - 31]) * 100 : null;
+  const sRsi = lin(rsi, [[20, 20], [50, 50], [65, 80], [80, 65], [95, 45]]);
+  const checks = [price > sma20, price > sma60, sma200 ? price > sma200 : null, sma20 > sma60, sma200 ? sma60 > sma200 : null].filter((x) => x !== null);
+  const sMa = (checks.filter(Boolean).length / checks.length) * 100;
+  const sBmsb = lin(bmsbDiff, [[-25, 5], [0, 45], [5, 62], [30, 92]]);
+  const sMom = lin(ret30, [[-30, 10], [0, 50], [30, 90]]);
+  const tech = round(avg([sRsi, sMa, sBmsb, sMom]), 1);
+  const sig = (score, label) => ({ score: round(score, 0), label });
+  return {
+    symbol, name,
+    price: round(price, price < 10 ? 3 : 2),
+    change_24h_pct: round(((price - closes[n - 2]) / closes[n - 2]) * 100, 2),
+    high_52w: round(hi52, 2),
+    drawdown_pct: round(((price - hi52) / hi52) * 100, 1),
+    rsi14: round(rsi, 1),
+    sma20: round(sma20, 2), sma60: round(sma60, 2), sma200: sma200 ? round(sma200, 2) : null,
+    bmsb_20w_sma: b ? round(b.sma, 2) : null,
+    bmsb_21w_ema: b ? round(b.ema, 2) : null,
+    bmsb_diff_pct: round(bmsbDiff, 2),
+    tech_score: tech,
+    tech_rating: techRating(tech),
+    signals: {
+      rsi: sig(sRsi, rsi > 70 ? '超買' : rsi < 30 ? '超賣' : rsi >= 50 ? '偏多' : '偏空'),
+      ma_trend: sig(sMa, `${checks.filter(Boolean).length}/${checks.length} 均線多頭條件`),
+      bmsb: sig(sBmsb, bmsbDiff === null ? 'N/A' : bmsbDiff >= 0 ? '站上牛市支撐帶' : '跌破牛市支撐帶'),
+      momentum: sig(sMom, `30日 ${fmtSigned(ret30, 1, '%')}`),
+    },
+    date: rows[n - 1].date,
+  };
+}
+
+function buildBtcHistory(daily, weekly) {
+  const rows = daily.rows;
+  const closes = rows.map((r) => r.close);
+  const out = [];
+  for (let i = Math.max(0, rows.length - 250); i < rows.length; i++) {
+    const s200 = i >= 199 ? calcSMA(closes.slice(0, i + 1), 200) : null;
+    const b = bmsbAt(weekly.rows, rows[i].date);
+    out.push({ date: rows[i].date, close: round(closes[i], 0), sma200: s200 ? round(s200, 0) : null, bmsb_mid: b ? round(b.mid, 0) : null });
+  }
+  return out;
+}
+
+const CRYPTO_ETFS = [
+  { ticker: 'IBIT', name: 'iShares Bitcoin Trust (BlackRock)', asset: 'BTC' },
+  { ticker: 'FBTC', name: 'Fidelity Wise Origin Bitcoin', asset: 'BTC' },
+  { ticker: 'ARKB', name: 'ARK 21Shares Bitcoin ETF', asset: 'BTC' },
+  { ticker: 'GBTC', name: 'Grayscale Bitcoin Trust', asset: 'BTC' },
+  { ticker: 'ETHA', name: 'iShares Ethereum Trust (BlackRock)', asset: 'ETH' },
+  { ticker: 'FETH', name: 'Fidelity Ethereum Fund', asset: 'ETH' },
+];
+
+function buildCryptoEtf(meta, res) {
+  const rows = res.rows;
+  const n = rows.length;
+  if (n < 6) throw new Error(`insufficient ${meta.ticker}`);
+  const p = rows[n - 1].close;
+  const chg = (k) => { const b = rows[Math.max(0, n - 1 - k)].close; return round(((p - b) / b) * 100, 2); };
+  const vol = rows[n - 1].volume;
+  return {
+    ...meta, price: round(p, 2),
+    change_1d_pct: chg(1), change_5d_pct: chg(5), change_20d_pct: chg(20),
+    volume: vol, dollar_vol_m: vol ? round((vol * p) / 1e6, 1) : null,
+    date: rows[n - 1].date,
+  };
+}
+
+async function fetchFundingRates() {
+  const one = async (sym) => {
+    const j = await fetchJSON(`https://fapi.binance.com/fapi/v1/premiumIndex?symbol=${sym}`, 3000);
+    const r = Number(j?.lastFundingRate);
+    if (!Number.isFinite(r)) throw new Error('bad funding');
+    return { rate_pct: round(r * 100, 4), annualized_pct: round(r * 100 * 3 * 365, 1), mark_price: round(Number(j.markPrice), 2), next_funding_time: j.nextFundingTime ? new Date(j.nextFundingTime).toISOString() : null };
+  };
+  const [b, e] = await Promise.allSettled([one('BTCUSDT'), one('ETHUSDT')]);
+  if (b.status !== 'fulfilled' && e.status !== 'fulfilled') return null;
+  return { source: 'binance_fapi', BTC: b.status === 'fulfilled' ? b.value : null, ETH: e.status === 'fulfilled' ? e.value : null };
+}
+
+async function buildCrypto() {
+  const majors = [['BTC', 'Bitcoin', 'BTC-USD'], ['ETH', 'Ethereum', 'ETH-USD'], ['SOL', 'Solana', 'SOL-USD']];
+  const reqs = await Promise.allSettled([
+    ...majors.map(([, , y]) => fetchYahooSeries(y, '1y', '1d')),
+    ...majors.map(([, , y]) => fetchYahooSeries(y, '2y', '1wk')),
+    ...CRYPTO_ETFS.map((e) => fetchYahooSeries(e.ticker, '1mo', '1d')),
+    fetchFundingRates(),
+  ]);
+  const ok = (i) => (reqs[i].status === 'fulfilled' ? reqs[i].value : null);
+  const out = { updated_at: new Date().toISOString(), majors: {}, etfs: [] };
+  majors.forEach(([sym, name], i) => {
+    const d = ok(i), w = ok(i + 3);
+    if (!d || !w) { console.warn(`[WARN] crypto ${sym} fetch failed`); return; }
+    try {
+      out.majors[sym] = buildCryptoMajor(sym, name, d, w);
+      if (sym === 'BTC') out.btc_history_1y = buildBtcHistory(d, w);
+    } catch (e) { console.warn('[WARN]', e.message); }
+  });
+  CRYPTO_ETFS.forEach((meta, i) => {
+    const r = ok(6 + i);
+    if (!r) return;
+    try { out.etfs.push(buildCryptoEtf(meta, r)); } catch (e) { console.warn('[WARN]', e.message); }
+  });
+  const btcD = ok(0), ethD = ok(1);
+  if (btcD && ethD) {
+    const ethMap = new Map(ethD.rows.map((r) => [r.date, r.close]));
+    const ratios = btcD.rows.filter((r) => ethMap.has(r.date)).map((r) => ({ date: r.date, ratio: ethMap.get(r.date) / r.close }));
+    if (ratios.length > 21) {
+      const cur = ratios[ratios.length - 1].ratio, prev = ratios[ratios.length - 21].ratio;
+      const ch = ((cur - prev) / prev) * 100;
+      out.eth_btc_ratio = {
+        ratio: round(cur, 5), change_20d_pct: round(ch, 2),
+        trend: ch > 3 ? 'ETH 相對轉強 (風險偏好上升)' : ch < -3 ? 'BTC 主導 (避險/資金回流 BTC)' : '盤整',
+        history_60d: ratios.slice(-60).map((r) => ({ date: r.date, ratio: round(r.ratio, 5) })),
+      };
+    }
+  }
+  const fr = reqs[reqs.length - 1];
+  out.funding_rates = fr.status === 'fulfilled' ? fr.value : null;
+  return out;
+}
+
 async function main() {
   console.log('=== Taiwan Market War Room: Fetching Live Data ===');
 
@@ -1541,6 +1833,36 @@ async function main() {
     return v ? Math.round(v).toLocaleString('en-US') : '--';
   }
 
+  // ===== Fear & Greed + Crypto =====
+  const vixRowsFg = (macro_history.vix || []).map((r) => ({ date: r.date, value: r.value }));
+  let taiwanFg = null;
+  try {
+    taiwanFg = buildTaiwanFearGreed({
+      twiiRows: twiiDaily,
+      instDaily: institutional_daily,
+      vixRows: vixRowsFg,
+      chips: futures_chips,
+      futHist: futures_history,
+    });
+  } catch (e) { console.warn('[WARN] Taiwan F&G failed:', e.message); }
+  let usFg = null;
+  try {
+    usFg = buildUsFearGreed({
+      macro,
+      soxRows: soxRes.status === 'fulfilled' ? soxRes.value.rows : [],
+      dxyRows: dxyRes.status === 'fulfilled' ? dxyRes.value.rows : [],
+    });
+  } catch (e) { console.warn('[WARN] US F&G failed:', e.message); }
+  const [cryptoFgRes, cryptoRes] = await Promise.allSettled([fetchCryptoFearGreed(), buildCrypto()]);
+  const fear_greed = {
+    updated_at: new Date().toISOString(),
+    taiwan: taiwanFg || existing.fear_greed?.taiwan || null,
+    us: usFg || existing.fear_greed?.us || null,
+    crypto: cryptoFgRes.status === 'fulfilled' ? cryptoFgRes.value : (existing.fear_greed?.crypto || null),
+  };
+  const crypto = cryptoRes.status === 'fulfilled' && Object.keys(cryptoRes.value.majors).length ? cryptoRes.value : (existing.crypto || null);
+  console.log(`[OK] Fear&Greed TW=${fear_greed.taiwan?.score} US=${fear_greed.us?.score} Crypto=${fear_greed.crypto?.score}; crypto majors=${Object.keys(crypto?.majors || {}).join(',')} etfs=${crypto?.etfs?.length}`);
+
   const news =
     newsRes.status === 'fulfilled' && Array.isArray(newsRes.value) && newsRes.value.length > 0
       ? newsRes.value
@@ -1594,6 +1916,8 @@ async function main() {
     macro_history,
     rates,
     news,
+    fear_greed,
+    crypto,
   };
 
   fs.mkdirSync(path.dirname(DATA_PATH), { recursive: true });
