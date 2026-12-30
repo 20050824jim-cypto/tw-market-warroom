@@ -35,13 +35,16 @@ const STATE = {
   fedTab: 'current',   // current | compare | probabilities | aggregated | historical | downloads | prior_hikes | dot_chart | dot_table
 };
 
-const VALID_PAGES = ['home', 'bottom', 'institutional', 'futures', 'cbc', 'macro', 'fed'];
+const VALID_PAGES = ['home', 'bottom', 'institutional', 'futures', 'cbc', 'fear', 'macro', 'fed', 'crypto-etf', 'crypto-score'];
 const MARKET_MAP = {
   home: 'home',
   bottom: 'tw',
   institutional: 'tw',
   futures: 'tw',
   cbc: 'tw',
+  fear: 'tw',
+  'crypto-etf': 'crypto',
+  'crypto-score': 'crypto',
   macro: 'us',
   fed: 'us',
 };
@@ -56,6 +59,8 @@ function switchPage(page, updateHash = true) {
     req = 'bottom';
   } else if (req === 'us') {
     req = 'macro';
+  } else if (req === 'crypto') {
+    req = 'crypto-etf';
   }
   const target = VALID_PAGES.includes(req) ? req : 'home';
   const market = MARKET_MAP[target] || 'home';
@@ -120,6 +125,12 @@ function switchPage(page, updateHash = true) {
       setTimeout(() => {
         [FED_CURRENT_CHART, FED_COMPARE_CHART, FED_HIST_CHART, FED_PRIOR_CHART, FED_DOT_CHART].forEach((c) => c && c.resize());
       }, 60);
+    });
+  }
+  if ((target === 'fear' || target === 'crypto-etf' || target === 'crypto-score') && RAW_DATA) {
+    requestAnimationFrame(() => {
+      renderFearCryptoCharts(RAW_DATA, target);
+      setTimeout(() => resizeFearCryptoCharts(), 60);
     });
   }
   if (target === 'cbc' && RAW_DATA) {
@@ -2905,6 +2916,7 @@ function renderMarketMarquee(d) {
       cls: valClass(m.gold?.change_pct),
       jump: 'macro',
     },
+    ...cryptoMarqueeItems(d),
     {
       name: 'Fed 1月升息機率',
       val: Number.isFinite(fedHikeProb) ? `${fedHikeProb.toFixed(1)}%` : '--',
@@ -3141,6 +3153,7 @@ function renderAll() {
   }
   renderFedPage(RAW_DATA);
   renderCbcPage(RAW_DATA);
+  renderFearCrypto(RAW_DATA);
 }
 
 function roundVal(v, d = 2) {
@@ -3329,6 +3342,34 @@ function mergeLiveData(data, live) {
   // 4.6 Merge live news_patch
   if (Array.isArray(live.news_patch) && live.news_patch.length > 0) {
     data.news = live.news_patch;
+  }
+
+  // 4.7 Merge live fear_crypto_patch (crypto F&G, majors, ETF quotes)
+  const fcp = live.fear_crypto_patch;
+  if (fcp && typeof fcp === 'object') {
+    if (fcp.crypto_fng && Number.isFinite(fcp.crypto_fng.score)) {
+      data.fear_greed = data.fear_greed || {};
+      data.fear_greed.crypto = { ...(data.fear_greed.crypto || {}), ...fcp.crypto_fng };
+    }
+    if (data.crypto) {
+      for (const [k, p] of Object.entries(fcp.prices || {})) {
+        const m = data.crypto.majors?.[k];
+        if (m && p && Number.isFinite(p.price)) {
+          m.price = p.price;
+          if (Number.isFinite(p.change_24h_pct)) m.change_24h_pct = p.change_24h_pct;
+          if (Number.isFinite(m.high_52w) && m.high_52w > 0) m.drawdown_pct = roundVal((p.price / m.high_52w - 1) * 100, 1);
+        }
+      }
+      if (Array.isArray(fcp.etf_quotes) && Array.isArray(data.crypto.etfs)) {
+        for (const q of fcp.etf_quotes) {
+          const e = data.crypto.etfs.find((x) => x.ticker === q.ticker);
+          if (e && Number.isFinite(q.price)) Object.assign(e, q);
+        }
+      }
+      if (fcp.eth_btc_ratio && typeof fcp.eth_btc_ratio === 'object' && data.crypto.eth_btc_ratio) {
+        Object.assign(data.crypto.eth_btc_ratio, fcp.eth_btc_ratio);
+      }
+    }
   }
 
   // 5. Dynamically recalculate bottom_model (checklist, probabilities, SOP awakening) & verified_dip_systems
@@ -3560,7 +3601,7 @@ function bindEvents() {
     el.addEventListener('click', (e) => {
       e.preventDefault();
       const m = el.dataset.market;
-      const target = m === 'tw' ? 'bottom' : m === 'us' ? 'macro' : 'home';
+      const target = m === 'tw' ? 'bottom' : m === 'us' ? 'macro' : m === 'crypto' ? 'crypto-etf' : 'home';
       switchPage(target, true);
     });
   });
@@ -3970,3 +4011,359 @@ bindEvents();
 loadData().catch((err) => {
   document.getElementById('data-date-badge').textContent = `載入失敗: ${err.message}`;
 });
+
+
+/* =====================================================================
+   v12: Fear & Greed + Crypto modules
+   ===================================================================== */
+const FG_ZONES = [
+  { max: 20, label: '極度恐慌', color: '#dc2626' },
+  { max: 40, label: '恐慌', color: '#fb923c' },
+  { max: 60, label: '中立', color: '#94a3b8' },
+  { max: 80, label: '貪婪', color: '#84cc16' },
+  { max: 100.01, label: '極度貪婪', color: '#22c55e' },
+];
+const FC_CHARTS = {};
+
+function fgZone(score) {
+  const s = Number.isFinite(score) ? score : 50;
+  return FG_ZONES.find((z) => s < z.max) || FG_ZONES[FG_ZONES.length - 1];
+}
+
+function fcChart(id) {
+  const el = document.getElementById(id);
+  if (!el || typeof echarts === 'undefined') return null;
+  let ch = FC_CHARTS[id];
+  if (ch && ch.getDom() !== el) { ch.dispose(); ch = null; }
+  if (!ch) { ch = echarts.init(el); FC_CHARTS[id] = ch; }
+  return ch;
+}
+
+function resizeFearCryptoCharts() {
+  Object.values(FC_CHARTS).forEach((c) => c && c.resize());
+}
+window.addEventListener('resize', resizeFearCryptoCharts);
+
+function fgGaugeOption(score, label) {
+  const s = Number.isFinite(score) ? score : 0;
+  const zone = fgZone(s);
+  let acc = 0;
+  const stops = FG_ZONES.map((z) => {
+    const e = Math.min(z.max, 100) / 100;
+    acc = e;
+    return [e, z.color];
+  });
+  return {
+    animationDuration: 600,
+    series: [{
+      type: 'gauge', startAngle: 190, endAngle: -10, min: 0, max: 100, radius: '92%', center: ['50%', '66%'],
+      axisLine: { lineStyle: { width: 16, color: stops } },
+      pointer: { length: '58%', width: 5, itemStyle: { color: '#f5c451' } },
+      anchor: { show: true, size: 10, itemStyle: { color: '#f5c451' } },
+      axisTick: { show: false },
+      splitLine: { length: 8, lineStyle: { color: '#0b0e14', width: 2 } },
+      axisLabel: { distance: 22, color: '#8b97ad', fontSize: 10, formatter: (v) => (v % 25 === 0 ? v : '') },
+      title: { show: true, offsetCenter: [0, '30%'], color: zone.color, fontSize: 15, fontWeight: 700 },
+      detail: { valueAnimation: true, offsetCenter: [0, '58%'], fontSize: 34, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: '#fff', formatter: (v) => Math.round(v) },
+      data: [{ value: s, name: label || zone.label }],
+    }],
+  };
+}
+
+function drawGauge(id, score, label) {
+  const ch = fcChart(id);
+  if (!ch) return;
+  if (!Number.isFinite(score)) { ch.clear(); return; }
+  ch.setOption(fgGaugeOption(score, label), true);
+}
+
+function numOrNull(v) {
+  const n = typeof v === 'string' ? parseFloat(v) : v;
+  return Number.isFinite(n) ? n : null;
+}
+
+function cryptoMajors(c) {
+  let m = c?.majors;
+  let arr = [];
+  if (Array.isArray(m)) arr = m;
+  else if (m && typeof m === 'object') arr = Object.entries(m).map(([k, v]) => ({ symbol: k, ...v }));
+  else arr = ['BTC', 'ETH', 'SOL'].map((k) => (c?.[k] ? { symbol: k, ...c[k] } : null)).filter(Boolean);
+  return arr.map((x) => ({ ...x, sym: String(x.symbol || x.ticker || '').replace(/-USD.*/, '') }));
+}
+
+function cryptoEtfs(c) {
+  let e = c?.spot_etfs || c?.etfs || c?.us_spot_etfs || c?.etf;
+  if (e && !Array.isArray(e) && typeof e === 'object') e = Object.entries(e).map(([k, v]) => ({ ticker: k, ...v }));
+  return Array.isArray(e) ? e : [];
+}
+
+function fmtUsd(v, d) {
+  if (!Number.isFinite(v)) return '--';
+  const dd = d ?? (v >= 1000 ? 0 : v >= 10 ? 2 : 4);
+  return '$' + v.toLocaleString('en-US', { minimumFractionDigits: dd, maximumFractionDigits: dd });
+}
+
+function ratingColor(r) {
+  const s = String(r || '');
+  if (s.includes('強力買')) return '#22c55e';
+  if (s.includes('買')) return '#84cc16';
+  if (s.includes('強力賣')) return '#dc2626';
+  if (s.includes('賣')) return '#fb923c';
+  return '#94a3b8';
+}
+
+function cryptoMarqueeItems(d) {
+  const btc = cryptoMajors(d?.crypto).find((x) => x.sym === 'BTC');
+  if (!btc || !Number.isFinite(numOrNull(btc.price))) return [];
+  const chg = numOrNull(btc.change_24h_pct);
+  return [{
+    name: 'BTC 比特幣',
+    val: fmtUsd(btc.price, 0),
+    chg: chg !== null ? `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%` : null,
+    cls: valClass(chg),
+    jump: 'crypto-etf',
+  }];
+}
+
+function renderFearCrypto(d) {
+  if (!d) return;
+  renderFearHtml(d);
+  renderCryptoHtml(d);
+  if (STATE.page === 'fear' || STATE.page === 'crypto-etf' || STATE.page === 'crypto-score') {
+    requestAnimationFrame(() => renderFearCryptoCharts(d, STATE.page));
+  }
+}
+
+function renderFearCryptoCharts(d, page) {
+  if (page === 'fear') drawFearCharts(d);
+  if (page === 'crypto-etf') drawCryptoBtcChart(d);
+  if (page === 'crypto-score') drawCryptoScoreCharts(d);
+}
+
+/* ---------- #fear ---------- */
+function renderFearHtml(d) {
+  const fg = d.fear_greed || {};
+  const tw = fg.taiwan || {};
+  const us = fg.us || {};
+  const cr = fg.crypto || {};
+  const badge = document.getElementById('fear-badge');
+  if (badge) {
+    const z = fgZone(tw.score);
+    badge.textContent = Number.isFinite(tw.score) ? `台股 ${Math.round(tw.score)}・${tw.label || z.label}` : '資料更新中';
+  }
+  const foot = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+  foot('fg-foot-tw', Number.isFinite(tw.score) ? `5 大因子加權：動能・RSI・選擇權 P/C・散戶反向・VIX/外資` : '資料更新中');
+  const usBits = [];
+  if (Number.isFinite(numOrNull(us.vix))) usBits.push(`VIX ${Number(us.vix).toFixed(1)}`);
+  if (Number.isFinite(numOrNull(us.hy_spread))) usBits.push(`高收益債利差 ${Number(us.hy_spread).toFixed(2)}%`);
+  foot('fg-foot-us', usBits.length ? usBits.join('・') : '以 VIX／信用利差／美債／費半推估');
+  foot('fg-foot-crypto', cr.updated ? `alternative.me 官方指數・${escapeHtml(String(cr.updated).slice(0, 10))}` : 'alternative.me 官方指數');
+
+  const list = document.getElementById('fg-factors');
+  if (list) {
+    const fs = Array.isArray(tw.factors) ? tw.factors : [];
+    list.innerHTML = fs.length ? fs.map((f) => {
+      const sc = numOrNull(f.score);
+      const z = fgZone(sc);
+      return `<div class="fg-factor">
+        <div class="fg-factor-name">${escapeHtml(f.title || f.name || '')}</div>
+        <div class="fg-factor-bar"><i style="width:${Math.max(2, Math.min(100, sc ?? 0))}%;background:${z.color}"></i></div>
+        <div class="fg-factor-score" style="color:${z.color}">${sc !== null ? Math.round(sc) : '--'}</div>
+        <div class="fg-factor-note">${f.value !== undefined && f.value !== null ? `<span class="mono">${escapeHtml(String(f.value))}</span>　` : ''}${escapeHtml(f.note || '')}</div>
+      </div>`;
+    }).join('') : '<div class="card-note">資料更新中，請稍後重新讀取。</div>';
+  }
+}
+
+function drawFearCharts(d) {
+  const fg = d.fear_greed || {};
+  drawGauge('fg-gauge-tw', numOrNull(fg.taiwan?.score), fg.taiwan?.label);
+  drawGauge('fg-gauge-us', numOrNull(fg.us?.score), fg.us?.label);
+  drawGauge('fg-gauge-crypto', numOrNull(fg.crypto?.score), fg.crypto?.label ? fgZone(fg.crypto.score).label : null);
+
+  const hist = fg.taiwan?.history_90d || [];
+  const ch = fcChart('fg-history-chart');
+  if (!ch) return;
+  if (!hist.length) { ch.clear(); return; }
+  const dates = hist.map((r) => r.date);
+  ch.setOption({
+    animation: false,
+    backgroundColor: 'transparent',
+    textStyle: { color: '#8b97ad' },
+    legend: { top: 0, textStyle: { color: '#c9d2e3' }, data: ['恐慌貪婪指數', '加權指數'] },
+    tooltip: { trigger: 'axis', backgroundColor: '#121722', borderColor: '#222b3d', textStyle: { color: '#e8edf5' } },
+    grid: { left: 48, right: 56, top: 40, bottom: 56 },
+    dataZoom: [{ type: 'inside' }, { type: 'slider', height: 18, bottom: 8, borderColor: '#222b3d', textStyle: { color: '#8b97ad' } }],
+    xAxis: { type: 'category', data: dates, axisLine: { lineStyle: { color: '#222b3d' } }, axisLabel: { color: '#8b97ad' } },
+    yAxis: [
+      { type: 'value', min: 0, max: 100, splitLine: { lineStyle: { color: '#1b2333' } }, axisLabel: { color: '#8b97ad' } },
+      { type: 'value', scale: true, splitLine: { show: false }, axisLabel: { color: '#8b97ad' } },
+    ],
+    series: [
+      {
+        name: '恐慌貪婪指數', type: 'line', data: hist.map((r) => r.score), smooth: true, showSymbol: false,
+        lineStyle: { color: '#f5c451', width: 2 },
+        areaStyle: { color: 'rgba(245,196,81,0.10)' },
+        markLine: { silent: true, symbol: 'none', label: { color: '#8b97ad', formatter: '{c}' }, lineStyle: { type: 'dashed', color: '#364561' },
+          data: [{ yAxis: 20 }, { yAxis: 40 }, { yAxis: 60 }, { yAxis: 80 }] },
+      },
+      { name: '加權指數', type: 'line', yAxisIndex: 1, data: hist.map((r) => r.taiex), showSymbol: false, lineStyle: { color: '#38bdf8', width: 1.6 } },
+    ],
+  }, true);
+}
+
+/* ---------- #crypto ---------- */
+function renderCryptoHtml(d) {
+  const c = d.crypto || {};
+  const majors = cryptoMajors(c);
+  const cb = document.getElementById('crypto-badge');
+  const btc = majors.find((x) => x.sym === 'BTC');
+  if (cb) cb.textContent = btc && Number.isFinite(numOrNull(btc.price)) ? `BTC ${fmtUsd(numOrNull(btc.price), 0)}` : '資料更新中';
+  const csb = document.getElementById('crypto-score-badge');
+  if (csb) {
+    const s = numOrNull(d.fear_greed?.crypto?.score);
+    csb.textContent = s !== null ? `恐慌貪婪 ${Math.round(s)}・${fgZone(s).label}` : '資料更新中';
+  }
+
+  const mg = document.getElementById('crypto-majors');
+  if (mg) {
+    mg.innerHTML = majors.length ? majors.map((m) => {
+      const p = numOrNull(m.price), ch = numOrNull(m.change_24h_pct), dd = numOrNull(m.drawdown_pct), bm = numOrNull(m.bmsb_diff_pct);
+      const rc = ratingColor(m.tech_rating);
+      const sg = (v, dg = 2) => (v === null ? '--' : `${v >= 0 ? '+' : ''}${v.toFixed(dg)}%`);
+      return `<div class="crypto-major">
+        <div class="crypto-major-head"><span class="crypto-major-sym">${escapeHtml(m.sym)}</span><span class="rating-badge" style="color:${rc}">${escapeHtml(m.tech_rating || '--')}</span></div>
+        <div class="crypto-major-price">${fmtUsd(p)}</div>
+        <div class="crypto-major-row"><span>24H 漲跌</span><b class="${valClass(ch)}">${sg(ch)}</b></div>
+        <div class="crypto-major-row"><span>距 52 週高點回檔</span><b class="${valClass(dd)}">${dd === null ? '--' : dd.toFixed(1) + '%'}</b></div>
+        <div class="crypto-major-row"><span>週線 BMSB 乖離 (20W SMA / 21W EMA)</span><b class="${valClass(bm)}">${sg(bm)}</b></div>
+        <div class="crypto-major-row"><span>技術評分</span><b>${Number.isFinite(numOrNull(m.tech_score)) ? Math.round(m.tech_score) + ' / 100' : '--'}</b></div>
+      </div>`;
+    }).join('') : '<div class="card"><div class="card-note">加密貨幣資料更新中，請稍後重新讀取。</div></div>';
+  }
+
+  const tb = document.querySelector('#crypto-etf-table tbody');
+  if (tb) {
+    const etfs = cryptoEtfs(c);
+    const pc = (v) => { const n = numOrNull(v); return n === null ? '<td>--</td>' : `<td class="${valClass(n)}">${n >= 0 ? '+' : ''}${n.toFixed(2)}%</td>`; };
+    tb.innerHTML = etfs.length ? etfs.map((e) => {
+      const vol = numOrNull(e.volume), dv = numOrNull(e.dollar_vol_m), p = numOrNull(e.price);
+      return `<tr><td><b>${escapeHtml(e.ticker || '')}</b><div class="card-note">${escapeHtml(e.name || '')}</div></td><td>${escapeHtml(e.asset || '')}</td>
+        <td class="mono">${p === null ? '--' : '$' + p.toFixed(2)}</td>${pc(e.change_1d_pct)}${pc(e.change_5d_pct)}${pc(e.change_20d_pct)}
+        <td class="mono">${vol === null ? '--' : fmtInt(vol)}</td><td class="mono">${dv === null ? '--' : dv.toLocaleString('en-US', { maximumFractionDigits: 1 })}</td></tr>`;
+    }).join('') : '<tr><td colspan="8">資料更新中</td></tr>';
+  }
+
+  const mc = document.getElementById('crypto-macro-cards');
+  if (mc) {
+    const er = c.eth_btc_ratio;
+    const erv = numOrNull(typeof er === 'object' && er ? (er.ratio ?? er.value ?? er.current) : er);
+    const ert = er && typeof er === 'object' ? numOrNull(er.trend_20d_pct ?? er.change_20d_pct) : null;
+    const fr = c.funding_rates || {};
+    const frOf = (k) => {
+      const v = fr?.[k] ?? fr?.[k + 'USDT'] ?? fr?.[k.toLowerCase()];
+      if (v === null || v === undefined) return null;
+      const raw = typeof v === 'object' ? (v.rate_pct ?? v.funding_rate_pct ?? v.lastFundingRate ?? v.rate ?? v.funding_rate) : v;
+      const n = numOrNull(raw);
+      if (n === null) return null;
+      return typeof v === 'object' && (v.rate_pct !== undefined || v.funding_rate_pct !== undefined) ? n : (Math.abs(n) < 0.05 ? n * 100 : n);
+    };
+    const frCard = (k) => {
+      const v = frOf(k);
+      const note = v === null ? '交易所資料暫不可用（可能地區限制）' : v > 0.03 ? '多頭槓桿偏擁擠，留意回檔' : v < 0 ? '空頭付費，偏悲觀（反向偏多）' : '多空槓桿大致平衡';
+      return `<div class="crypto-macro-item"><div class="k">${k} 永續資金費率（每 8 小時）</div><div class="v">${v === null ? '--' : v.toFixed(4) + '%'}</div><div class="n">${note}</div></div>`;
+    };
+    mc.innerHTML = `<div class="crypto-macro-item"><div class="k">ETH / BTC 匯率</div><div class="v">${erv === null ? '--' : erv.toFixed(5)}</div>
+      <div class="n">${ert === null ? '' : `近 20 日 ${ert >= 0 ? '+' : ''}${ert.toFixed(2)}%：` + (ert >= 0 ? 'ETH 相對強勢，風險偏好升溫' : 'BTC 相對強勢，資金偏防守')}</div></div>${frCard('BTC')}${frCard('ETH')}`;
+  }
+
+  const cards = document.getElementById('crypto-score-cards');
+  if (cards) {
+    cards.innerHTML = majors.map((m) => {
+      const sg = m.signals || {};
+      const rows = [
+        ['RSI(14)', m.rsi14 !== undefined ? numOrNull(m.rsi14)?.toFixed(1) : null, sg.rsi],
+        ['均線排列 (20/60/200MA)', null, sg.ma_trend],
+        ['週線 BMSB', numOrNull(m.bmsb_diff_pct) !== null ? `${m.bmsb_diff_pct >= 0 ? '+' : ''}${Number(m.bmsb_diff_pct).toFixed(1)}%` : null, sg.bmsb],
+        ['動能評分', null, sg.momentum],
+      ];
+      const cell = (v) => (v === undefined || v === null ? '--' : typeof v === 'object' ? escapeHtml(String(v.label ?? v.signal ?? '--')) + (Number.isFinite(v.score) ? ' <span class="mono">(' + Math.round(v.score) + ')</span>' : '') : typeof v === 'number' ? Math.round(v) : escapeHtml(String(v)));
+      const rc = ratingColor(m.tech_rating);
+      return `<div class="crypto-score-card"><div class="crypto-major-head"><span class="crypto-major-sym">${escapeHtml(m.sym)}</span><span class="rating-badge" style="color:${rc}">${escapeHtml(m.tech_rating || '--')}</span></div>
+        <div class="cs-g" id="cs-g-${escapeHtml(m.sym)}"></div>
+        <table class="data-table"><thead><tr><th>指標</th><th>數值</th><th>訊號</th></tr></thead><tbody>
+        ${rows.map((r) => `<tr><td>${r[0]}</td><td class="mono">${r[1] ?? '--'}</td><td>${cell(r[2])}</td></tr>`).join('')}
+        </tbody></table></div>`;
+    }).join('');
+  }
+}
+
+function drawCryptoBtcChart(d) {
+  const ch = fcChart('crypto-btc-chart');
+  if (!ch) return;
+  const h = d.crypto?.btc_history_1y || [];
+  if (!h.length) { ch.clear(); return; }
+  const hasBand = h.some((r) => Number.isFinite(r.bmsb_20w_sma) && Number.isFinite(r.bmsb_21w_ema));
+  const series = [
+    { name: 'BTC 收盤', type: 'line', data: h.map((r) => r.close), showSymbol: false, lineStyle: { color: '#f5c451', width: 2 } },
+    { name: '200D 年線', type: 'line', data: h.map((r) => r.sma200 ?? null), showSymbol: false, lineStyle: { color: '#c084fc', width: 1.6, type: 'dashed' } },
+  ];
+  if (hasBand) {
+    series.push({ name: 'BMSB 20W SMA', type: 'line', data: h.map((r) => r.bmsb_20w_sma ?? null), showSymbol: false, lineStyle: { color: '#38bdf8', width: 1.2 }, areaStyle: { color: 'rgba(56,189,248,0.10)' } });
+    series.push({ name: 'BMSB 21W EMA', type: 'line', data: h.map((r) => r.bmsb_21w_ema ?? null), showSymbol: false, lineStyle: { color: '#22c55e', width: 1.2 } });
+  } else {
+    series.push({ name: '週線 BMSB 支撐帶', type: 'line', data: h.map((r) => r.bmsb_mid ?? null), showSymbol: false, lineStyle: { color: '#38bdf8', width: 1.8 } });
+  }
+  ch.setOption({
+    animation: false,
+    backgroundColor: 'transparent',
+    textStyle: { color: '#8b97ad' },
+    legend: { top: 0, textStyle: { color: '#c9d2e3' } },
+    tooltip: { trigger: 'axis', backgroundColor: '#121722', borderColor: '#222b3d', textStyle: { color: '#e8edf5' }, valueFormatter: (v) => (Number.isFinite(v) ? '$' + Math.round(v).toLocaleString('en-US') : '--') },
+    grid: { left: 64, right: 24, top: 40, bottom: 56 },
+    dataZoom: [{ type: 'inside' }, { type: 'slider', height: 18, bottom: 8, borderColor: '#222b3d', textStyle: { color: '#8b97ad' } }],
+    xAxis: { type: 'category', data: h.map((r) => r.date), axisLine: { lineStyle: { color: '#222b3d' } }, axisLabel: { color: '#8b97ad' } },
+    yAxis: { type: 'value', scale: true, splitLine: { lineStyle: { color: '#1b2333' } }, axisLabel: { color: '#8b97ad', formatter: (v) => '$' + (v / 1000).toFixed(0) + 'k' } },
+    series,
+  }, true);
+}
+
+function drawCryptoScoreCharts(d) {
+  const cr = d.fear_greed?.crypto || {};
+  drawGauge('cs-gauge', numOrNull(cr.score), Number.isFinite(numOrNull(cr.score)) ? fgZone(cr.score).label : null);
+  const foot = document.getElementById('cs-foot');
+  if (foot) foot.textContent = cr.updated ? `alternative.me 官方指數・${String(cr.updated).slice(0, 10)}` : 'alternative.me 官方指數';
+  const hist = cr.history_90d || [];
+  const ch = fcChart('cs-history-chart');
+  if (ch) {
+    if (!hist.length) ch.clear();
+    else ch.setOption({
+      animation: false, backgroundColor: 'transparent', textStyle: { color: '#8b97ad' },
+      tooltip: { trigger: 'axis', backgroundColor: '#121722', borderColor: '#222b3d', textStyle: { color: '#e8edf5' } },
+      grid: { left: 40, right: 20, top: 24, bottom: 56 },
+      dataZoom: [{ type: 'inside' }, { type: 'slider', height: 18, bottom: 8, borderColor: '#222b3d', textStyle: { color: '#8b97ad' } }],
+      xAxis: { type: 'category', data: hist.map((r) => r.date), axisLine: { lineStyle: { color: '#222b3d' } }, axisLabel: { color: '#8b97ad' } },
+      yAxis: { type: 'value', min: 0, max: 100, splitLine: { lineStyle: { color: '#1b2333' } }, axisLabel: { color: '#8b97ad' } },
+      visualMap: { show: false, dimension: 1, pieces: [{ lte: 20, color: '#dc2626' }, { gt: 20, lte: 40, color: '#fb923c' }, { gt: 40, lte: 60, color: '#94a3b8' }, { gt: 60, lte: 80, color: '#84cc16' }, { gt: 80, color: '#22c55e' }], seriesIndex: 0 },
+      series: [{ name: '恐慌貪婪', type: 'line', data: hist.map((r) => [r.date, r.score]), smooth: true, showSymbol: false, lineStyle: { width: 2.2 },
+        markLine: { silent: true, symbol: 'none', label: { color: '#8b97ad' }, lineStyle: { type: 'dashed', color: '#364561' }, data: [{ yAxis: 20 }, { yAxis: 40 }, { yAxis: 60 }, { yAxis: 80 }] } }],
+    }, true);
+  }
+  cryptoMajors(d.crypto).forEach((m) => {
+    const g = fcChart('cs-g-' + m.sym);
+    if (!g) return;
+    const s = numOrNull(m.tech_score);
+    if (s === null) { g.clear(); return; }
+    g.setOption({
+      series: [{
+        type: 'gauge', startAngle: 190, endAngle: -10, min: 0, max: 100, radius: '95%', center: ['50%', '70%'],
+        axisLine: { lineStyle: { width: 14, color: [[0.2, '#dc2626'], [0.4, '#fb923c'], [0.6, '#94a3b8'], [0.8, '#84cc16'], [1, '#22c55e']] } },
+        pointer: { length: '58%', width: 5, itemStyle: { color: '#f5c451' } }, anchor: { show: true, size: 9, itemStyle: { color: '#f5c451' } },
+        axisTick: { show: false }, splitLine: { show: false }, axisLabel: { show: false },
+        title: { show: true, offsetCenter: [0, '28%'], color: ratingColor(m.tech_rating), fontSize: 14, fontWeight: 700 },
+        detail: { offsetCenter: [0, '56%'], fontSize: 28, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: '#fff', formatter: (v) => Math.round(v) },
+        data: [{ value: s, name: m.tech_rating || '' }],
+      }],
+    }, true);
+  });
+}
