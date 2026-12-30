@@ -843,6 +843,104 @@ function buildTaiwanRates(fedRangeBps) {
   };
 }
 
+// 8. Financial News Feed (Cnyes TW Stock + US Stock/Macro, UDN Money RSS fallback)
+const NEWS_TIMEOUT_MS = 4000;
+
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseCnyesItems(json, category) {
+  const rows = json?.items?.data;
+  if (!Array.isArray(rows)) return [];
+  const out = [];
+  for (const it of rows) {
+    const title = decodeHtmlEntities(it?.title);
+    const id = it?.newsId;
+    if (!title || !id) continue;
+    const sec = Number(it.publishAt);
+    const published_at = Number.isFinite(sec) && sec > 0
+      ? new Date(sec * 1000).toISOString()
+      : new Date().toISOString();
+    out.push({
+      title,
+      source: '鉅亨網',
+      category,
+      published_at,
+      url: `https://news.cnyes.com/news/id/${id}`,
+    });
+  }
+  return out;
+}
+
+function parseUdnRss(xmlText) {
+  const items = [];
+  const itemMatches = String(xmlText || '').matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi);
+  for (const m of itemMatches) {
+    const block = m[1];
+    const titleMatch = block.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+    const linkMatch = block.match(/<link\b[^>]*>([\s\S]*?)<\/link>/i);
+    const pubMatch = block.match(/<pubDate\b[^>]*>([\s\S]*?)<\/pubDate>/i);
+    const title = decodeHtmlEntities(titleMatch?.[1]);
+    const url = decodeHtmlEntities(linkMatch?.[1]);
+    if (!title || !url) continue;
+    const d = pubMatch?.[1] ? new Date(decodeHtmlEntities(pubMatch[1])) : new Date();
+    const published_at = Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString();
+    const isUsMacro = /美股|聯準會|Fed|FOMC|道瓊|那指|標普|美債|通膨|美元|鮑爾|輝達/i.test(title);
+    items.push({
+      title,
+      source: '經濟日報',
+      category: isUsMacro ? '美股總經' : '台股',
+      published_at,
+      url,
+    });
+    if (items.length >= 10) break;
+  }
+  return items;
+}
+
+async function fetchFinancialNews() {
+  const [twRes, usRes] = await Promise.allSettled([
+    fetchJSON('https://news.cnyes.com/api/v3/news/category/tw_stock?limit=6', NEWS_TIMEOUT_MS),
+    fetchJSON('https://news.cnyes.com/api/v3/news/category/us_stock?limit=6', NEWS_TIMEOUT_MS),
+  ]);
+
+  const twItems = twRes.status === 'fulfilled' ? parseCnyesItems(twRes.value, '台股') : [];
+  const usItems = usRes.status === 'fulfilled' ? parseCnyesItems(usRes.value, '美股總經') : [];
+  const combined = [...twItems, ...usItems];
+
+  if (twItems.length === 0 || usItems.length === 0) {
+    try {
+      const rssXml = await fetchText(
+        'https://money.udn.com/rssfeed/news/1001/5591/5612?ch=money',
+        NEWS_TIMEOUT_MS
+      );
+      combined.push(...parseUdnRss(rssXml));
+    } catch (e) {
+      console.warn('[WARN] UDN Money RSS fallback failed:', e.message);
+    }
+  }
+
+  const seen = new Set();
+  const deduped = [];
+  for (const item of combined) {
+    if (!item.url || seen.has(item.url)) continue;
+    seen.add(item.url);
+    deduped.push(item);
+  }
+
+  deduped.sort((a, b) => b.published_at.localeCompare(a.published_at));
+  return deduped.slice(0, 10);
+}
+
 function calcStreak(series, field) {
   if (series.length === 0) return { dir: 'flat', days: 0 };
   const lastVal = series[series.length - 1][field] || 0;
@@ -892,6 +990,7 @@ async function main() {
     pceRes,
     effrRes,
     hyRes,
+    newsRes,
     ...zqResults
   ] = await Promise.allSettled([
     fetchYahooSeries('^TWII', '2y', '1d'),
@@ -911,6 +1010,7 @@ async function main() {
     fetchFredSeries('PCEPILFE', { yoy: true, maxPoints: 36 }),
     fetchFredSeries('DFF', { yoy: false, maxPoints: 260, weekdaysOnly: true }),
     fetchFredSeries('BAMLH0A0HYM2', { yoy: false, maxPoints: 260 }),
+    fetchFinancialNews(),
     ...ZQ_SYMBOLS.map((sym) => fetchYahooSeries(sym, '2mo', '1d')),
   ]);
 
@@ -1430,6 +1530,12 @@ async function main() {
     return v ? Math.round(v).toLocaleString('en-US') : '--';
   }
 
+  const news =
+    newsRes.status === 'fulfilled' && Array.isArray(newsRes.value) && newsRes.value.length > 0
+      ? newsRes.value
+      : (existing.news || []);
+  console.log(`[OK] Financial news items: ${news.length}`);
+
   const payload = {
     updated_at: new Date().toISOString(),
     data_date: institutional_summary.date,
@@ -1476,6 +1582,7 @@ async function main() {
     macro,
     macro_history,
     rates,
+    news,
   };
 
   fs.mkdirSync(path.dirname(DATA_PATH), { recursive: true });
