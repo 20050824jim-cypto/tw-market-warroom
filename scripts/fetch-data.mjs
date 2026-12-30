@@ -849,11 +849,14 @@ const NEWS_TIMEOUT_MS = 4000;
 function decodeHtmlEntities(str) {
   return String(str || '')
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&#39;|&apos;/g, "'")
+    .replace(/&nbsp;/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -870,8 +873,12 @@ function parseCnyesItems(json, category) {
     const published_at = Number.isFinite(sec) && sec > 0
       ? new Date(sec * 1000).toISOString()
       : new Date().toISOString();
+    const cover = it.coverSrc?.l?.src || it.coverSrc?.m?.src || it.coverSrc?.s?.src || null;
+    const summary = decodeHtmlEntities((it.summary || '').replace(/<[^>]+>/g, '')).slice(0, 120);
     out.push({
       title,
+      summary,
+      cover,
       source: '鉅亨網',
       category,
       published_at,
@@ -889,14 +896,18 @@ function parseUdnRss(xmlText) {
     const titleMatch = block.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
     const linkMatch = block.match(/<link\b[^>]*>([\s\S]*?)<\/link>/i);
     const pubMatch = block.match(/<pubDate\b[^>]*>([\s\S]*?)<\/pubDate>/i);
+    const descMatch = block.match(/<description\b[^>]*>([\s\S]*?)<\/description>/i);
     const title = decodeHtmlEntities(titleMatch?.[1]);
     const url = decodeHtmlEntities(linkMatch?.[1]);
     if (!title || !url) continue;
     const d = pubMatch?.[1] ? new Date(decodeHtmlEntities(pubMatch[1])) : new Date();
     const published_at = Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString();
     const isUsMacro = /美股|聯準會|Fed|FOMC|道瓊|那指|標普|美債|通膨|美元|鮑爾|輝達/i.test(title);
+    const summary = decodeHtmlEntities((descMatch?.[1] || '').replace(/<[^>]+>/g, '')).slice(0, 120);
     items.push({
       title,
+      summary,
+      cover: null,
       source: '經濟日報',
       category: isUsMacro ? '美股總經' : '台股',
       published_at,
