@@ -443,8 +443,8 @@ async function fetchTwseMargin() {
   return null;
 }
 
-// 6. FRED Public CSV Fetcher
-async function fetchFredLatest(seriesId, yoy = false) {
+// 6. FRED Public CSV Fetcher (returns latest + history array)
+async function fetchFredSeries(seriesId, { yoy = false, maxPoints = 260, weekdaysOnly = false } = {}) {
   const csv = await fetchText(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${seriesId}`, 12000);
   const lines = csv.trim().split('\n').slice(1);
   const pts = [];
@@ -454,26 +454,229 @@ async function fetchFredLatest(seriesId, yoy = false) {
     if (date && n !== null) pts.push({ date: date.trim(), value: n });
   }
   if (pts.length === 0) return null;
-  const last = pts[pts.length - 1];
+
   if (!yoy) {
+    const last = pts[pts.length - 1];
     const prev = pts.length >= 2 ? pts[pts.length - 2] : null;
+    const filtered = weekdaysOnly
+      ? pts.filter((p) => {
+          const dow = new Date(`${p.date}T00:00:00Z`).getUTCDay();
+          return dow !== 0 && dow !== 6;
+        })
+      : pts;
+    const history = filtered.slice(-maxPoints).map((p) => ({
+      date: p.date,
+      value: round(p.value, 2),
+    }));
     return {
-      date: last.date,
-      value: round(last.value, 2),
-      change: prev ? round(last.value - prev.value, 2) : null,
+      latest: {
+        date: last.date,
+        value: round(last.value, 2),
+        change: prev ? round(last.value - prev.value, 2) : null,
+      },
+      history,
     };
   }
+
   // Monthly YoY (12 observations back)
-  if (pts.length >= 13) {
-    const yrAgo = pts[pts.length - 13];
-    const yoyVal = ((last.value - yrAgo.value) / yrAgo.value) * 100;
-    return {
-      date: last.date,
-      value: round(yoyVal, 2),
-      change: null,
-    };
+  if (pts.length < 13) return null;
+  const yoyPts = [];
+  for (let i = 12; i < pts.length; i++) {
+    const yrAgo = pts[i - 12];
+    if (yrAgo.value > 0) {
+      const yoyVal = ((pts[i].value - yrAgo.value) / yrAgo.value) * 100;
+      yoyPts.push({ date: pts[i].date, value: round(yoyVal, 2) });
+    }
   }
-  return null;
+  if (yoyPts.length === 0) return null;
+  const last = yoyPts[yoyPts.length - 1];
+  const prev = yoyPts.length >= 2 ? yoyPts[yoyPts.length - 2] : null;
+  return {
+    latest: {
+      date: last.date,
+      value: last.value,
+      change: prev ? round(last.value - prev.value, 2) : null,
+    },
+    history: yoyPts.slice(-maxPoints),
+  };
+}
+
+// 7. CME FedWatch Dynamic Calculator from Yahoo Finance 30-Day Fed Funds Futures (ZQ)
+const FED_CURRENT_RANGE_BPS = [400, 425];
+const FED_CURRENT_RANGE_LABEL = '4.00% - 4.25%';
+const FED_DOT_PLOT_2027_MEDIAN = 4.6;
+
+// Official 2027 FOMC decision dates (no Dec 2027 meeting; Nov 16-17 is final 2027 SEP meeting)
+const FOMC_2027_MEETINGS = [
+  { date: '2027-01-27', label: '2027/01 (1/27)', mode: 'clean', sym: 'ZQG27.CBT', fallbackRate: 4.350 },
+  { date: '2027-03-17', label: '2027/03 (3/17)', mode: 'split', sym: 'ZQH27.CBT', prevSym: 'ZQG27.CBT', daysInMonth: 31, meetingDay: 17, fallbackRate: 4.549 },
+  { date: '2027-04-28', label: '2027/04 (4/28)', mode: 'clean', sym: 'ZQK27.CBT', fallbackRate: 4.625 },
+  { date: '2027-06-09', label: '2027/06 (6/9)',  mode: 'split', sym: 'ZQM27.CBT', prevSym: 'ZQK27.CBT', daysInMonth: 30, meetingDay: 9,  fallbackRate: 4.725 },
+  { date: '2027-07-28', label: '2027/07 (7/28)', mode: 'clean', sym: 'ZQQ27.CBT', fallbackRate: 4.755 },
+  { date: '2027-09-15', label: '2027/09 (9/15)', mode: 'clean', sym: 'ZQV27.CBT', fallbackRate: 4.755 },
+  { date: '2027-11-17', label: '2027/11 (11/17)', mode: 'clean', sym: 'ZQZ27.CBT', fallbackRate: 4.705 },
+];
+
+const ZQ_SYMBOLS = ['ZQG27.CBT', 'ZQH27.CBT', 'ZQK27.CBT', 'ZQM27.CBT', 'ZQQ27.CBT', 'ZQV27.CBT', 'ZQZ27.CBT'];
+
+function calcMeetingImpliedFromZq(m, zqMap, offsetFromEnd = 0) {
+  const getRate = (sym) => {
+    const arr = zqMap.get(sym);
+    if (!arr || arr.length === 0) return null;
+    const idx = arr.length - 1 - offsetFromEnd;
+    if (idx < 0) return null;
+    return 100 - arr[idx].close;
+  };
+  const rCurr = getRate(m.sym);
+  if (rCurr === null) return null;
+  if (m.mode === 'clean') return rCurr;
+  const rPrev = getRate(m.prevSym);
+  if (rPrev === null) return rCurr;
+  const daysAfter = m.daysInMonth - m.meetingDay;
+  return (rCurr * m.daysInMonth - rPrev * m.meetingDay) / daysAfter;
+}
+
+function buildFedRatesFromZq(zqMap, effr) {
+  const baseLow = FED_CURRENT_RANGE_BPS[0];
+  const baseEffr = Number.isFinite(effr) ? effr : 4.14;
+  let liveCount = 0;
+
+  // Step 1: Compute implied post-meeting rates (+ 1d / 1w changes in bps)
+  const rawMeetings = FOMC_2027_MEETINGS.map((m) => {
+    const liveRate = calcMeetingImpliedFromZq(m, zqMap, 0);
+    if (liveRate !== null) liveCount++;
+    const implied = liveRate !== null ? liveRate : m.fallbackRate;
+    const rate1d = calcMeetingImpliedFromZq(m, zqMap, 1);
+    const rate1w = calcMeetingImpliedFromZq(m, zqMap, 5);
+    return {
+      date: m.date,
+      label: m.label,
+      implied_rate: round(implied, 3),
+      change_1d: liveRate !== null && rate1d !== null ? round((liveRate - rate1d) * 100, 1) : 0,
+      change_1w: liveRate !== null && rate1w !== null ? round((liveRate - rate1w) * 100, 1) : 0,
+    };
+  });
+
+  // Step 2: CME FedWatch binomial tree convolution across meetings
+  let dist = new Map([[0, 1.0]]); // key = step offset from baseLow (in 25bp increments)
+  let prevRate = baseEffr;
+  const allSteps = new Set([0, 1, 2, 3, 4]); // always include 400-425 through 500-525
+
+  const meetingDists = rawMeetings.map((m) => {
+    const delta = m.implied_rate - prevRate;
+    const steps = delta / 0.25;
+    const loStep = Math.floor(steps);
+    const hiStep = loStep + 1;
+    const pHi = Math.max(0, Math.min(1, steps - loStep));
+    const pLo = 1 - pHi;
+
+    const nextDist = new Map();
+    for (const [k, p] of dist.entries()) {
+      if (p <= 1e-6) continue;
+      if (pLo > 1e-6) nextDist.set(k + loStep, (nextDist.get(k + loStep) || 0) + p * pLo);
+      if (pHi > 1e-6) nextDist.set(k + hiStep, (nextDist.get(k + hiStep) || 0) + p * pHi);
+    }
+    dist = nextDist;
+    prevRate = m.implied_rate;
+
+    for (const [k, p] of dist.entries()) {
+      if (p >= 0.001) allSteps.add(k);
+    }
+    return new Map(dist);
+  });
+
+  const sortedSteps = Array.from(allSteps).sort((a, b) => a - b);
+  const buckets = sortedSteps.map((k) => `${baseLow + k * 25}-${baseLow + (k + 1) * 25}`);
+
+  const meetings = rawMeetings.map((m, idx) => {
+    const d = meetingDists[idx];
+    const probs = {};
+    let sum = 0;
+    let maxKey = buckets[0];
+    let maxVal = -1;
+    for (let i = 0; i < sortedSteps.length; i++) {
+      const k = sortedSteps[i];
+      const bLabel = buckets[i];
+      const pct = round((d.get(k) || 0) * 100, 1);
+      probs[bLabel] = pct;
+      sum += pct;
+      if (pct > maxVal) {
+        maxVal = pct;
+        maxKey = bLabel;
+      }
+    }
+    // Normalize rounding drift to sum to 100.0
+    const drift = round(100 - sum, 1);
+    if (drift !== 0 && maxKey) {
+      probs[maxKey] = round(Math.max(0, probs[maxKey] + drift), 1);
+    }
+    return {
+      ...m,
+      probs,
+    };
+  });
+
+  return {
+    current_range_bps: FED_CURRENT_RANGE_BPS,
+    current_range_label: FED_CURRENT_RANGE_LABEL,
+    effr: round(baseEffr, 2),
+    next_meeting_date: FOMC_2027_MEETINGS[0].date,
+    dot_plot_2027_median: FED_DOT_PLOT_2027_MEDIAN,
+    buckets,
+    meetings,
+    source: liveCount === FOMC_2027_MEETINGS.length
+      ? 'yahoo_zq_futures_live'
+      : liveCount > 0
+        ? 'yahoo_zq_futures_partial'
+        : 'fedwatch_verified_fallback',
+  };
+}
+
+function buildTaiwanRates(fedRangeBps) {
+  const currentRate = 2.125;
+  const fedMid = ((fedRangeBps[0] + fedRangeBps[1]) / 2) / 100;
+  return {
+    current_rate: currentRate,
+    last_decision_date: '2026-12-17',
+    last_decision_note: '2026/12/17 Q4 理監事會預防性升息半碼 (+0.125%) 至 2.125%，終結連 10 季按兵不動、創 18 年新高，並放寬第 2 戶房貸成數上限。',
+    us_tw_spread: Math.round((fedMid - currentRate) * 100), // bps
+    history: [
+      { date: '2020-03-20', rate: 1.125 },
+      { date: '2022-03-18', rate: 1.375 },
+      { date: '2022-06-17', rate: 1.500 },
+      { date: '2022-09-23', rate: 1.625 },
+      { date: '2022-12-16', rate: 1.750 },
+      { date: '2023-03-24', rate: 1.875 },
+      { date: '2024-03-22', rate: 2.000 },
+      { date: '2026-12-18', rate: 2.125 },
+    ],
+    meetings_2027: [
+      {
+        date: '2027-03-18',
+        label: '2027 Q1 (3/18)',
+        probs: { '降息1碼': 0, '維持不變': 55, '升息半碼': 40, '升息1碼': 5 },
+        expected_rate: 2.188,
+      },
+      {
+        date: '2027-06-17',
+        label: '2027 Q2 (6/17)',
+        probs: { '降息1碼': 0, '維持不變': 35, '升息半碼': 55, '升息1碼': 10 },
+        expected_rate: 2.250,
+      },
+      {
+        date: '2027-09-23',
+        label: '2027 Q3 (9/23)',
+        probs: { '降息1碼': 5, '維持不變': 65, '升息半碼': 25, '升息1碼': 5 },
+        expected_rate: 2.250,
+      },
+      {
+        date: '2027-12-16',
+        label: '2027 Q4 (12/16)',
+        probs: { '降息1碼': 15, '維持不變': 70, '升息半碼': 15, '升息1碼': 0 },
+        expected_rate: 2.250,
+      },
+    ],
+  };
 }
 
 function calcStreak(series, field) {
@@ -525,6 +728,7 @@ async function main() {
     pceRes,
     effrRes,
     hyRes,
+    ...zqResults
   ] = await Promise.allSettled([
     fetchYahooSeries('^TWII', '2y', '1d'),
     fetchYahooSeries('^TWII', '10y', '1wk'),
@@ -533,16 +737,17 @@ async function main() {
     fetchTaifexData(),
     fetchForeignTxHistory(existing.foreign_tx_daily || []),
     fetchTwseMargin(),
-    fetchYahooSeries('^VIX', '1mo', '1d'),
-    fetchYahooSeries('^TNX', '1mo', '1d'),
-    fetchYahooSeries('DX-Y.NYB', '1mo', '1d'),
-    fetchYahooSeries('TWD=X', '1mo', '1d'),
-    fetchYahooSeries('^SOX', '1mo', '1d'),
-    fetchYahooSeries('TSM', '1mo', '1d'),
-    fetchYahooSeries('GC=F', '1mo', '1d'),
-    fetchFredLatest('PCEPILFE', true),
-    fetchFredLatest('DFF', false),
-    fetchFredLatest('BAMLH0A0HYM2', false),
+    fetchYahooSeries('^VIX', '2y', '1d'),
+    fetchYahooSeries('^TNX', '2y', '1d'),
+    fetchYahooSeries('DX-Y.NYB', '2y', '1d'),
+    fetchYahooSeries('TWD=X', '2y', '1d'),
+    fetchYahooSeries('^SOX', '2y', '1d'),
+    fetchYahooSeries('TSM', '2y', '1d'),
+    fetchYahooSeries('GC=F', '2y', '1d'),
+    fetchFredSeries('PCEPILFE', { yoy: true, maxPoints: 36 }),
+    fetchFredSeries('DFF', { yoy: false, maxPoints: 260, weekdaysOnly: true }),
+    fetchFredSeries('BAMLH0A0HYM2', { yoy: false, maxPoints: 260 }),
+    ...ZQ_SYMBOLS.map((sym) => fetchYahooSeries(sym, '1mo', '1d')),
   ]);
 
   // Build TAIEX price map
@@ -790,10 +995,49 @@ async function main() {
     sox: latestYahoo(soxRes, prevMacro.sox || { value: 9743.25, change_pct: -0.9, date: '2026-12-24' }),
     tsm: latestYahoo(tsmRes, prevMacro.tsm || { value: 348.11, change_pct: -0.5, date: '2026-12-24' }),
     gold: latestYahoo(goldRes, prevMacro.gold || { value: 3659.1, change_pct: -0.54, date: '2026-12-24' }),
-    core_pce: pceRes.status === 'fulfilled' && pceRes.value ? pceRes.value : (prevMacro.core_pce || { value: 3.4, date: '2026-11-01' }),
-    effr: effrRes.status === 'fulfilled' && effrRes.value ? effrRes.value : (prevMacro.effr || { value: 4.14, date: '2026-12-10' }),
-    hy_spread: hyRes.status === 'fulfilled' && hyRes.value ? hyRes.value : (prevMacro.hy_spread || { value: 3.76, date: '2026-12-10' }),
+    core_pce: pceRes.status === 'fulfilled' && pceRes.value?.latest ? pceRes.value.latest : (prevMacro.core_pce || { value: 3.4, date: '2026-11-01' }),
+    effr: effrRes.status === 'fulfilled' && effrRes.value?.latest ? effrRes.value.latest : (prevMacro.effr || { value: 4.14, date: '2026-12-10' }),
+    hy_spread: hyRes.status === 'fulfilled' && hyRes.value?.latest ? hyRes.value.latest : (prevMacro.hy_spread || { value: 3.76, date: '2026-12-10' }),
   };
+
+  // Macro historical series for interactive ECharts trend charts (last ~260 daily / 36 monthly)
+  function yahooHistory(res, fallback = []) {
+    if (res.status === 'fulfilled' && Array.isArray(res.value?.rows) && res.value.rows.length > 0) {
+      return res.value.rows.slice(-260).map((r) => ({ date: r.date, value: round(r.close, 2) }));
+    }
+    return fallback;
+  }
+  const prevMacroHist = existing.macro_history || {};
+  const macro_history = {
+    vix: yahooHistory(vixRes, prevMacroHist.vix || []),
+    us10y: yahooHistory(tnxRes, prevMacroHist.us10y || []),
+    dxy: yahooHistory(dxyRes, prevMacroHist.dxy || []),
+    usdtwd: yahooHistory(twdRes, prevMacroHist.usdtwd || []),
+    sox: yahooHistory(soxRes, prevMacroHist.sox || []),
+    tsm: yahooHistory(tsmRes, prevMacroHist.tsm || []),
+    gold: yahooHistory(goldRes, prevMacroHist.gold || []),
+    core_pce: pceRes.status === 'fulfilled' && pceRes.value?.history ? pceRes.value.history : (prevMacroHist.core_pce || []),
+    effr: effrRes.status === 'fulfilled' && effrRes.value?.history ? effrRes.value.history : (prevMacroHist.effr || []),
+    hy_spread: hyRes.status === 'fulfilled' && hyRes.value?.history ? hyRes.value.history : (prevMacroHist.hy_spread || []),
+  };
+  console.log(
+    '[OK] macro_history lengths:',
+    Object.fromEntries(Object.entries(macro_history).map(([k, v]) => [k, v.length]))
+  );
+
+  // FedWatch (ZQ futures) + Taiwan CBC Rates
+  const zqMap = new Map();
+  ZQ_SYMBOLS.forEach((sym, i) => {
+    const res = zqResults[i];
+    if (res?.status === 'fulfilled' && Array.isArray(res.value?.rows) && res.value.rows.length > 0) {
+      zqMap.set(sym, res.value.rows);
+    }
+  });
+  const rates = {
+    fed: buildFedRatesFromZq(zqMap, macro.effr?.value ?? 4.14),
+    taiwan: buildTaiwanRates(FED_CURRENT_RANGE_BPS),
+  };
+  console.log(`[OK] Rates computed (source=${rates.fed.source}, ZQ contracts=${zqMap.size}/${ZQ_SYMBOLS.length})`);
 
   // Summary KPIs for institutional
   const latestInst = institutional_daily[institutional_daily.length - 1] || {};
@@ -1066,6 +1310,8 @@ async function main() {
     futures_history,
     foreign_tx_daily,
     macro,
+    macro_history,
+    rates,
   };
 
   fs.mkdirSync(path.dirname(DATA_PATH), { recursive: true });
