@@ -789,7 +789,254 @@ body {
   margin-bottom: 16px;
 }
 .rates-sub-chart-stage { position: relative; width: 100%; height: 330px; }
-#rates-path-chart, #cbc-probs-chart { width: 100%; height: 100%; }
+#cbc-path-chart, #cbc-probs-chart { width: 100%; height: 100%; }
+
+/* US FedWatch Ticker Strip & 2-Column CME Sidebar Layout */
+.zq-ticker-bar {
+  display: flex;
+  align-items: stretch;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+.zq-ticker-brand {
+  flex: 0 0 auto;
+  background: linear-gradient(135deg, rgba(245, 196, 81, 0.16), rgba(18, 23, 34, 0.98));
+  border-right: 1px solid var(--border-gold);
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 146px;
+}
+.zq-ticker-title {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  color: var(--gold);
+}
+.zq-ticker-sub {
+  font-size: 10.5px;
+  color: var(--text-dim);
+  margin-top: 2px;
+}
+.zq-ticker-scroll {
+  display: flex;
+  align-items: stretch;
+  overflow-x: auto;
+  flex: 1;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.zq-item {
+  flex: 0 0 auto;
+  padding: 8px 13px;
+  border-right: 1px solid rgba(34, 43, 61, 0.65);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 92px;
+  transition: background 0.15s;
+}
+.zq-item:last-child { border-right: none; }
+.zq-item:hover { background: rgba(245, 196, 81, 0.06); }
+.zq-code {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--cyan);
+}
+.zq-price {
+  font-size: 13px;
+  font-weight: 700;
+  color: #fff;
+  margin-top: 1px;
+}
+.zq-implied {
+  font-size: 10.5px;
+  color: var(--gold);
+  margin-top: 1px;
+}
+
+.fedwatch-layout {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+.fed-sidebar {
+  flex: 0 0 185px;
+  width: 185px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  position: sticky;
+  top: 104px;
+}
+.fed-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fed-nav-heading {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: var(--text-dim);
+  padding: 0 8px 4px;
+  border-bottom: 1px solid rgba(34, 43, 61, 0.7);
+  margin-bottom: 2px;
+}
+.fed-nav-item, .fed-nav-ext {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 7px 9px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-dim);
+  cursor: pointer;
+  text-decoration: none;
+  transition: 0.14s;
+}
+.fed-nav-item:hover, .fed-nav-ext:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(54, 69, 97, 0.7);
+}
+.fed-nav-item.active {
+  color: var(--gold);
+  background: var(--gold-soft);
+  border-color: var(--border-gold);
+  font-weight: 700;
+}
+.fed-nav-en {
+  font-size: 10px;
+  opacity: 0.7;
+  font-family: 'JetBrains Mono', monospace;
+}
+.ext-arrow {
+  font-size: 11px;
+  color: var(--cyan);
+}
+
+.fed-stage {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.fed-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+.fed-kpi-item {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.fed-kpi-val {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--gold);
+  line-height: 1.25;
+}
+.fed-meeting-bar {
+  padding: 14px 16px;
+}
+.fed-meeting-bar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.fed-meeting-bar .meeting-pills { margin-bottom: 0; }
+
+.fed-view { display: none; }
+.fed-view.active { display: block; animation: pageFadeIn 0.16s ease-out; }
+
+#fed-current-chart,
+#fed-compare-chart,
+#fed-historical-chart,
+#fed-prior-chart,
+#fed-dot-chart {
+  width: 100%;
+  height: 100%;
+}
+.dot-chart-stage { height: 400px; }
+.fed-mini-table-wrap { margin-top: 14px; max-height: 320px; }
+
+.fed-downloads-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+.download-card {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dl-title { font-size: 13.5px; font-weight: 700; color: #fff; }
+.dl-desc { font-size: 12px; color: var(--text-dim); line-height: 1.45; flex: 1; }
+.dl-btn {
+  align-self: flex-start;
+  border-color: var(--border-gold);
+  background: var(--gold-soft);
+  color: var(--gold);
+  font-weight: 600;
+  padding: 7px 14px;
+}
+.dl-btn:hover { background: rgba(245, 196, 81, 0.24); }
+
+.prior-chg-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.prior-chg-badge.hike { background: rgba(239, 68, 68, 0.16); color: #f87171; }
+.prior-chg-badge.cut { background: rgba(34, 197, 94, 0.16); color: #4ade80; }
+.prior-chg-badge.hold { background: rgba(148, 163, 184, 0.14); color: var(--text-dim); }
+
+.dot-median-cell {
+  background: rgba(245, 196, 81, 0.22) !important;
+  color: var(--gold) !important;
+  font-weight: 700;
+  outline: 1px solid rgba(245, 196, 81, 0.55);
+}
+.dot-summary-row td {
+  background: rgba(255, 255, 255, 0.035);
+  font-weight: 700;
+  color: var(--gold);
+  border-top: 1px solid var(--border-gold);
+}
+
+/* Taiwan CBC Dedicated Page */
+.cbc-kpi-md { font-size: 19px; }
+.cbc-history-card { margin-bottom: 16px; }
+.cbc-history-stage { position: relative; width: 100%; height: 320px; }
+#cbc-history-chart { width: 100%; height: 100%; }
 
 .rates-insight-banner {
   border-color: var(--border-gold);
@@ -829,15 +1076,49 @@ body {
 /* Responsive */
 @media (max-width: 1100px) {
   .bottom-grid, .futures-grid, .rates-dual-grid { grid-template-columns: 1fr; }
-  .kpi-grid-5, .macro-grid, .rates-kpi-grid { grid-template-columns: repeat(2, 1fr); }
+  .kpi-grid-5, .macro-grid, .rates-kpi-grid, .fed-kpi-strip { grid-template-columns: repeat(2, 1fr); }
+  .fedwatch-layout { flex-direction: column; }
+  .fed-sidebar {
+    position: static;
+    width: 100%;
+    flex: none;
+    flex-direction: row;
+    overflow-x: auto;
+    gap: 10px;
+    padding: 10px;
+  }
+  .fed-nav-group {
+    flex: 0 0 auto;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    padding-right: 10px;
+    border-right: 1px solid var(--border);
+  }
+  .fed-nav-group:last-child { border-right: none; padding-right: 0; }
+  .fed-nav-heading {
+    border-bottom: none;
+    padding: 0 4px;
+    margin-bottom: 0;
+    white-space: nowrap;
+  }
+  .fed-nav-item, .fed-nav-ext {
+    width: auto;
+    white-space: nowrap;
+    padding: 6px 10px;
+  }
+  .fed-nav-en { display: none; }
 }
 @media (max-width: 640px) {
   .ema-pills { grid-template-columns: repeat(2, 1fr); }
   .benchmark-strip { grid-template-columns: 1fr; }
-  .kpi-grid-5, .macro-grid, .rates-kpi-grid { grid-template-columns: 1fr; }
+  .kpi-grid-5, .macro-grid, .rates-kpi-grid, .fed-kpi-strip, .fed-downloads-grid { grid-template-columns: 1fr; }
   .dca-row { grid-template-columns: 1fr; }
   .dca-range, .dca-dist { text-align: left; }
   .fut-chart-stage { height: 340px; }
   .macro-chart-stage { height: 300px; }
-  .fedwatch-chart-stage, .rates-sub-chart-stage { height: 290px; }
+  .fedwatch-chart-stage, .rates-sub-chart-stage, .cbc-history-stage { height: 290px; }
+  .dot-chart-stage { height: 340px; }
+  .zq-ticker-bar { flex-direction: column; }
+  .zq-ticker-brand { border-right: none; border-bottom: 1px solid var(--border-gold); }
 }
