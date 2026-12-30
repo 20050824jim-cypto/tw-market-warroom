@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
-  <link rel="stylesheet" href="styles.css?v=10" />
+  <link rel="stylesheet" href="styles.css?v=11" />
 </head>
 <body class="scheme-tw">
   <div class="bg-glow"></div>
@@ -55,6 +55,16 @@
       </nav>
     </div>
   </header>
+
+  <!-- Global Live Market Ticker Marquee -->
+  <div class="market-marquee-bar" id="market-marquee-bar" aria-label="即時市場行情跑馬燈">
+    <div class="marquee-live-tag mono"><span class="marquee-dot"></span>LIVE</div>
+    <div class="marquee-viewport">
+      <div class="marquee-track" id="market-marquee-track">
+        <span class="marquee-loading mono">正在同步台美股即時行情...</span>
+      </div>
+    </div>
+  </div>
 
   <main class="container">
     <!-- ==================== SECTION 0: BRAND HOMEPAGE ==================== -->
@@ -161,21 +171,51 @@
         </div>
       </div>
 
-      <!-- Secondary Section: Live Financial News -->
-      <div class="card home-news-card">
-        <div class="home-news-head">
-          <div>
-            <span class="card-label">📰 近期財經新聞時事</span>
-            <span class="card-hint" id="home-news-meta">即時彙整台股與美股總經重點快訊</span>
+      <!-- Secondary Section: Cointelegraph-Style News Hub -->
+      <div class="home-news-hub">
+        <!-- Part 1: Featured News Carousel -->
+        <div class="featured-news-wrap">
+          <div class="featured-news-head">
+            <div class="featured-head-left">
+              <span class="card-label">🔥 今日熱門財經新聞</span>
+              <span class="card-hint" id="home-news-meta">即時彙整台股與美股總經重點快訊</span>
+            </div>
+            <div class="featured-head-right mono" id="featured-counter">-- / --</div>
           </div>
-          <div class="btn-group" id="news-filter-btns">
-            <button type="button" class="seg-btn active" data-news-cat="all">全部</button>
-            <button type="button" class="seg-btn" data-news-cat="台股">台股</button>
-            <button type="button" class="seg-btn" data-news-cat="美股總經">美股總經</button>
+
+          <div class="featured-carousel" id="featured-carousel">
+            <div class="featured-slide-stage" id="featured-slide-stage">
+              <div class="news-empty">正在載入熱門財經新聞...</div>
+            </div>
+            <button type="button" class="carousel-arrow prev" id="featured-prev" aria-label="上一則熱門新聞">‹</button>
+            <button type="button" class="carousel-arrow next" id="featured-next" aria-label="下一則熱門新聞">›</button>
+            <div class="carousel-dots" id="featured-dots" aria-label="切換熱門新聞"></div>
           </div>
         </div>
-        <div class="news-list" id="home-news-list">
-          <div class="news-empty">正在載入最新財經新聞...</div>
+
+        <!-- Part 2: 2-Column Paginated News Strip -->
+        <div class="card news-strip-card" id="news-strip-card">
+          <div class="news-strip-head">
+            <div class="news-strip-title-row">
+              <span class="news-strip-title">財經快訊 <span class="news-strip-chev">›</span></span>
+              <div class="btn-group" id="news-filter-btns">
+                <button type="button" class="seg-btn active" data-news-cat="all">全部</button>
+                <button type="button" class="seg-btn" data-news-cat="台股">台股</button>
+                <button type="button" class="seg-btn" data-news-cat="美股總經">美股總經</button>
+              </div>
+            </div>
+            <div class="news-strip-controls">
+              <div class="strip-dots" id="news-strip-dots" aria-label="新聞分頁"></div>
+              <div class="strip-arrows">
+                <button type="button" class="strip-arrow-btn" id="strip-prev" aria-label="上一頁">‹</button>
+                <button type="button" class="strip-arrow-btn" id="strip-next" aria-label="下一頁">›</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="news-strip-grid" id="home-news-strip">
+            <div class="news-empty">正在載入最新財經快訊...</div>
+          </div>
         </div>
       </div>
     </section>
@@ -934,6 +974,6 @@
     <p class="footer-warn">免責聲明：本網站所有數據、指標與歷史回測僅供個人量化研究與紀律檢核，不構成任何投資建議。</p>
   </footer>
 
-  <script src="app.js?v=10"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>
