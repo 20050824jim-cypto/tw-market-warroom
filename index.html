@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
-  <link rel="stylesheet" href="styles.css?v=8" />
+  <link rel="stylesheet" href="styles.css?v=9" />
 </head>
 <body class="scheme-tw">
   <div class="bg-glow"></div>
@@ -733,10 +733,14 @@
       <div class="rates-dual-grid">
         <div class="card">
           <div class="card-title-row">
-            <span class="card-label">🇹🇼 2027 四季理監事會升降息機率（堆疊柱狀圖）</span>
-            <span class="card-hint">降息1碼 / 維持不變 / 升息半碼 / 升息1碼</span>
+            <div>
+              <span class="card-label">🇹🇼 2027 理監事會升降息機率（單場 FedWatch 視圖）</span>
+              <div class="card-hint" id="cbc-probs-meta">載入中...</div>
+            </div>
+            <span class="card-hint">金色＝主流共識 ｜ 青色＝維持不變</span>
           </div>
-          <div class="rates-sub-chart-stage">
+          <div class="meeting-pills cbc-meeting-pills" id="cbc-meeting-pills"></div>
+          <div class="rates-sub-chart-stage cbc-probs-stage">
             <div id="cbc-probs-chart"></div>
           </div>
         </div>
@@ -749,6 +753,32 @@
           <div class="rates-sub-chart-stage">
             <div id="cbc-path-chart"></div>
           </div>
+        </div>
+      </div>
+
+      <!-- 2027 CBC Quarterly Probability Heatmap Matrix -->
+      <div class="card table-card cbc-matrix-card">
+        <div class="card-title-row">
+          <div>
+            <span class="card-label">🗓️ 2027 四季理監事會機率熱力表（CBC Probabilities Matrix）</span>
+            <div class="card-hint">點擊任一季度列即可同步切換上方單場柱狀圖（單位：%）</div>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table rates-matrix-table">
+            <thead>
+              <tr>
+                <th>理監事會</th>
+                <th>預期利率</th>
+                <th>降息1碼</th>
+                <th class="current-bucket-th">維持不變 ★</th>
+                <th>升息半碼</th>
+                <th>升息1碼</th>
+                <th>主流共識</th>
+              </tr>
+            </thead>
+            <tbody id="cbc-prob-matrix-body"></tbody>
+          </table>
         </div>
       </div>
 
@@ -768,6 +798,6 @@
     <p class="footer-warn">免責聲明：本網站所有數據、指標與歷史回測僅供個人量化研究與紀律檢核，不構成任何投資建議。</p>
   </footer>
 
-  <script src="app.js?v=8"></script>
+  <script src="app.js?v=9"></script>
 </body>
 </html>
