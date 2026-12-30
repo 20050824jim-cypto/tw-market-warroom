@@ -1965,6 +1965,25 @@ async function main() {
   if (rateOk || marginOk) majorBottomProb += 15;               // 美債壓力緩解或融資斷頭潮
   majorBottomProb = Math.max(10, Math.min(95, majorBottomProb));
 
+  // ===== Fear & Greed (computed before bottom_model so F&G <= 18 integrates into left-side signals) =====
+  const vixRowsFg = vixRes.status === 'fulfilled'
+    ? vixRes.value.rows.map((r) => ({ date: r.date, value: round(r.close, 2) }))
+    : (macro_history.vix || []).map((r) => ({ date: r.date, value: r.value }));
+  let taiwanFg = null;
+  try {
+    taiwanFg = buildTaiwanFearGreed({
+      twiiRows: twiiDaily,
+      instDaily: institutional_daily,
+      vixRows: vixRowsFg,
+      chips: futures_chips,
+      futHist: futures_history,
+    });
+  } catch (e) { console.warn('[WARN] Taiwan F&G failed:', e.message); }
+  const fgHist15 = (taiwanFg?.history_90d || []).slice(-15).map((r) => r.score).filter(Number.isFinite);
+  const fgNow = taiwanFg?.score ?? 50;
+  const fgMin15 = fgHist15.length ? round(Math.min(...fgHist15, fgNow), 1) : fgNow;
+  const fgWashOk = fgMin15 <= 18;
+
   // VIX 近 10 日最高值（用於跨市場恐慌大底判定）
   let vixPeak10 = macro.vix.value;
   if (vixRes.status === 'fulfilled' && vixRes.value.rows.length > 0) {
@@ -2038,26 +2057,29 @@ async function main() {
       ],
       exit_rule: '收盤站回 5MA 短線落袋出場',
     },
+    {
+      id: 'fg_extreme_fear',
+      name: '極度恐慌左側抄底（台股恐慌貪婪 ≤ 18）',
+      tag: '22 年情緒極值・距最低點中位數 5 日',
+      pf: 4.12,
+      win_rate: 85.7,
+      trades: 7,
+      total_return_pct: 174.5,
+      mdd: 13.5,
+      triggered: fgWashOk,
+      conditions: [
+        { label: '近 15 日恐慌貪婪觸及 ≤ 18 黃金抄底線', current: `最低 ${fgMin15} (現 ${fgNow})`, passed: fgWashOk },
+        { label: '史詩級壓滿區：恐慌貪婪 ≤ 15 (半年勝率100%)', current: `現 ${fgNow} (距 15 差 ${round(fgNow - 15, 1)})`, passed: fgMin15 <= 15 },
+      ],
+      exit_rule: '左側分批買入並持有 3–6 個月（半年中位數 +17.8% / 1 年 +24.6%）',
+    },
   ];
 
   function fmtIntStr(v) {
     return v ? Math.round(v).toLocaleString('en-US') : '--';
   }
 
-  // ===== Fear & Greed + Crypto =====
-  const vixRowsFg = vixRes.status === 'fulfilled'
-    ? vixRes.value.rows.map((r) => ({ date: r.date, value: round(r.close, 2) }))
-    : (macro_history.vix || []).map((r) => ({ date: r.date, value: r.value }));
-  let taiwanFg = null;
-  try {
-    taiwanFg = buildTaiwanFearGreed({
-      twiiRows: twiiDaily,
-      instDaily: institutional_daily,
-      vixRows: vixRowsFg,
-      chips: futures_chips,
-      futHist: futures_history,
-    });
-  } catch (e) { console.warn('[WARN] Taiwan F&G failed:', e.message); }
+  // ===== US & Crypto Fear & Greed + Crypto =====
   let usFg = null;
   try {
     usFg = buildUsFearGreed({
@@ -2128,6 +2150,7 @@ async function main() {
       },
       checklist: [
         { label: '近 15 日曾深洗超賣 (最低 RSI14 ≤ 35)', current: `最低 ${rsi14Min15} (現 ${rsi14Now})`, passed: rsiWashOk },
+        { label: '恐慌貪婪極度恐慌深洗 (近 15 日最低 ≤ 18・勝率 85.7%)', current: `最低 ${fgMin15} (現 ${fgNow})`, passed: fgWashOk },
         { label: '外資現貨翻多連買 (5日>0 且連買≥2日)', current: `連${spotStreak.dir === 'buy' ? '買' : '賣'}${spotStreak.days}日｜${spotD5 >= 0 ? '+' : ''}${spotD5}億`, passed: spotBuyOk },
         { label: '外資大台空單轉回補 (高於20日均或5日補≥3千口)', current: `5日 ${tx5dChange >= 0 ? '+' : ''}${tx5dChange.toLocaleString('en-US')} 口`, passed: futUnwindOk },
         { label: '小台散戶多空比轉負 (籌碼洗淨 ≤ 0%)', current: `${futures_chips.mtx_retail_ratio >= 0 ? '+' : ''}${futures_chips.mtx_retail_ratio}%`, passed: retailOk },
