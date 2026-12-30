@@ -247,13 +247,14 @@ function renderSection1(d) {
   document.getElementById('major-prob-bar').style.width = `${bm.major_bottom_prob}%`;
 
   const passedCount = bm.checklist.filter((c) => c.passed).length;
+  const totalCount = bm.checklist.length || 6;
   const badge = document.getElementById('regime-badge');
   if (passedCount >= 3) {
-    badge.textContent = `大底確認訊號 (${passedCount}/5 達標)`;
+    badge.textContent = `大底確認訊號 (${passedCount}/${totalCount} 達標)`;
   } else if (passedCount >= 1) {
-    badge.textContent = `磨底觀察期 (${passedCount}/5 達標)`;
+    badge.textContent = `磨底觀察期 (${passedCount}/${totalCount} 達標)`;
   } else {
-    badge.textContent = `尚未見底・嚴守現金紀律 (0/5 達標)`;
+    badge.textContent = `尚未見底・嚴守現金紀律 (0/${totalCount} 達標)`;
   }
 
   // 3-Layer SOP Awakening Box
@@ -3452,6 +3453,12 @@ function recalcBottomModel(d) {
   const rsi14Min15 = technicals.rsi14_min15 ?? rsi14Now;
   const rsiWashOk = rsi14Min15 <= 35;
 
+  const twFg = d.fear_greed?.taiwan || {};
+  const fgHist15 = (twFg.history_90d || []).slice(-15).map((r) => r.score).filter(Number.isFinite);
+  const fgNow = Number.isFinite(twFg.score) ? twFg.score : 50;
+  const fgMin15 = fgHist15.length ? roundVal(Math.min(...fgHist15, fgNow), 1) : fgNow;
+  const fgWashOk = fgMin15 <= 18;
+
   const mtxRatio = futures_chips.mtx_retail_ratio ?? 0;
   const retailOk = mtxRatio <= 0;
   const retailOverheated = mtxRatio >= 15;
@@ -3561,6 +3568,7 @@ function recalcBottomModel(d) {
     },
     checklist: [
       { label: '近 15 日曾深洗超賣 (最低 RSI14 ≤ 35)', current: `最低 ${rsi14Min15} (現 ${rsi14Now})`, passed: rsiWashOk },
+      { label: '恐慌貪婪極度恐慌深洗 (近 15 日最低 ≤ 18・勝率 85.7%)', current: `最低 ${fgMin15} (現 ${fgNow})`, passed: fgWashOk },
       { label: '外資現貨翻多連買 (5日>0 且連買≥2日)', current: `連${spotStreak.dir === 'buy' ? '買' : '賣'}${spotStreak.days}日｜${spotD5 >= 0 ? '+' : ''}${spotD5}億`, passed: spotBuyOk },
       { label: '外資大台空單轉回補 (高於20日均或5日補≥3千口)', current: `5日 ${tx5dChange >= 0 ? '+' : ''}${tx5dChange.toLocaleString('en-US')} 口`, passed: futUnwindOk },
       { label: '小台散戶多空比轉負 (籌碼洗淨 ≤ 0%)', current: `${mtxRatio >= 0 ? '+' : ''}${mtxRatio}%`, passed: retailOk },
