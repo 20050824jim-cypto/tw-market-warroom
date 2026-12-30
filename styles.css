@@ -1037,6 +1037,17 @@ body {
 .cbc-history-card { margin-bottom: 16px; }
 .cbc-history-stage { position: relative; width: 100%; height: 320px; }
 #cbc-history-chart { width: 100%; height: 100%; }
+.cbc-meeting-pills {
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.cbc-meeting-pills .meeting-pill {
+  flex: 1 1 118px;
+  min-width: 112px;
+  padding: 6px 10px;
+}
+.cbc-probs-stage { height: 280px; }
+.cbc-matrix-card { margin-bottom: 16px; }
 
 .rates-insight-banner {
   border-color: var(--border-gold);
