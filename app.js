@@ -25,7 +25,7 @@ const STATE = {
   showTaiex: true,
   showCum: false,
   logScale: false,     // logarithmic right axis for multi-decade view
-  scheme: 'tw',        // tw | intl
+  scheme: 'intl',      // locked to international green-up / red-down
   futMode: 'split',    // split | net | chg
   futRange: 132,       // number of trading days for futures chart
   showFutTaiex: true,
@@ -3778,11 +3778,14 @@ function bindEvents() {
   const initHash = window.location.hash.replace('#', '');
   switchPage(initHash || 'home', false);
 
-  document.getElementById('color-scheme-select').addEventListener('change', (e) => {
-    STATE.scheme = e.target.value;
-    document.body.className = STATE.scheme === 'tw' ? 'scheme-tw' : 'scheme-intl';
-    renderAll();
-  });
+  const schemeSel = document.getElementById('color-scheme-select');
+  if (schemeSel) {
+    schemeSel.addEventListener('change', (e) => {
+      STATE.scheme = e.target.value;
+      document.body.className = STATE.scheme === 'tw' ? 'scheme-tw' : 'scheme-intl';
+      renderAll();
+    });
+  }
 
   document.getElementById('reload-btn').addEventListener('click', () => {
     loadData(true).catch((err) => {
