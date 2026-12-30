@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
-  <link rel="stylesheet" href="styles.css?v=5" />
+  <link rel="stylesheet" href="styles.css?v=7" />
 </head>
 <body class="scheme-tw">
   <div class="bg-glow"></div>
@@ -38,6 +38,7 @@
       <a href="#institutional" class="nav-pill" data-page="institutional">📊 現貨三大法人</a>
       <a href="#futures" class="nav-pill" data-page="futures">⚡ 期權外資與散戶反向</a>
       <a href="#macro" class="nav-pill" data-page="macro">🌐 美國總經與風險燈號</a>
+      <a href="#rates" class="nav-pill" data-page="rates">🏦 美台央行升降息機率</a>
     </nav>
   </header>
 
@@ -341,11 +342,133 @@
       <div class="section-head">
         <div>
           <h2 class="section-title">美國總經與全球風險燈號</h2>
-          <p class="section-desc">自動同步 Yahoo Finance & FRED 官方數據（VIX 燈號同步海龜系統：綠 &lt;20 / 黃 20~30 / 紅 ≥30）</p>
+          <p class="section-desc">自動同步 Yahoo Finance &amp; FRED 官方數據（點擊下方任一張總經卡片即可切換歷史走勢與警戒線）</p>
+        </div>
+        <div class="badge-gold" id="macro-active-badge">VIX 恐慌指數</div>
+      </div>
+
+      <!-- Interactive Macro Historical Trend Chart -->
+      <div class="card chart-card macro-chart-card">
+        <div class="chart-toolbar">
+          <div class="macro-chart-meta">
+            <span class="card-label" id="macro-chart-title">VIX 恐慌指數・歷史走勢</span>
+            <span class="macro-chart-val mono" id="macro-chart-val">--</span>
+            <span class="macro-chart-thresh" id="macro-chart-thresh"></span>
+          </div>
+          <div class="toolbar-right">
+            <div class="btn-group" id="macro-range-btns">
+              <button class="seg-btn" data-mrange="1M">1M</button>
+              <button class="seg-btn" data-mrange="3M">3M</button>
+              <button class="seg-btn active" data-mrange="6M">6M</button>
+              <button class="seg-btn" data-mrange="1Y">1Y</button>
+              <button class="seg-btn" data-mrange="ALL">全部</button>
+            </div>
+          </div>
+        </div>
+        <div class="macro-chart-stage">
+          <div id="macro-history-chart"></div>
         </div>
       </div>
 
       <div class="macro-grid" id="macro-grid"></div>
+    </section>
+
+    <!-- ==================== SECTION 5: US FEDWATCH & TAIWAN CBC RATES ==================== -->
+    <section id="sec-rates" class="panel-section" data-page="rates">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">美台央行升降息機率（CME FedWatch × 台灣央行 CBC）</h2>
+          <p class="section-desc">即時追蹤 30 天聯邦基金利率期貨（ZQ）隱含升降息機率與台灣央行 2027 理監事會利率路徑</p>
+        </div>
+        <div class="badge-gold" id="rates-source-badge">載入中...</div>
+      </div>
+
+      <!-- Top KPI Strip -->
+      <div class="rates-kpi-grid" id="rates-kpi-grid">
+        <div class="card rates-kpi-card">
+          <div class="rates-kpi-label">Fed 目前目標利率區間</div>
+          <div class="rates-kpi-val mono" id="kpi-fed-range">--</div>
+          <div class="rates-kpi-sub mono" id="kpi-fed-sub">EFFR -- ｜ 2027 點陣圖中位 --</div>
+        </div>
+        <div class="card rates-kpi-card">
+          <div class="rates-kpi-label">下次 FOMC 會議倒數</div>
+          <div class="rates-kpi-val mono" id="kpi-fomc-countdown">-- 天</div>
+          <div class="rates-kpi-sub mono" id="kpi-fomc-next-date">會議日期：--</div>
+        </div>
+        <div class="card rates-kpi-card">
+          <div class="rates-kpi-label">台灣央行重貼現率</div>
+          <div class="rates-kpi-val mono" id="kpi-cbc-rate">--%</div>
+          <div class="rates-kpi-sub mono" id="kpi-cbc-sub">最近決議：--</div>
+        </div>
+        <div class="card rates-kpi-card">
+          <div class="rates-kpi-label">美台利差（Fed 中位 − 台灣）</div>
+          <div class="rates-kpi-val mono" id="kpi-us-tw-spread">-- bps</div>
+          <div class="rates-kpi-sub" id="kpi-spread-sub">利差牽動外資匯流與台幣強弱</div>
+        </div>
+      </div>
+
+      <!-- CME FedWatch Interactive Block -->
+      <div class="card rates-fedwatch-card">
+        <div class="card-title-row">
+          <div>
+            <span class="card-label">🇺🇸 CME FedWatch 目標利率機率分佈（2027 FOMC 會議）</span>
+            <div class="card-hint" id="fedwatch-meeting-meta">點選下方任一場 FOMC 會議檢視市場定價機率</div>
+          </div>
+          <div class="fedwatch-summary-pills mono" id="fedwatch-summary-pills"></div>
+        </div>
+
+        <div class="meeting-pills" id="fomc-meeting-pills"></div>
+
+        <div class="fedwatch-chart-stage">
+          <div id="fedwatch-bar-chart"></div>
+        </div>
+      </div>
+
+      <!-- 2027 Full-Year FOMC Meeting Probabilities Matrix -->
+      <div class="card table-card rates-matrix-card">
+        <div class="card-title-row">
+          <span class="card-label">📅 2027 全年 FOMC 會議機率矩陣（Meeting Probabilities Matrix）</span>
+          <span class="card-hint">單位：%｜點擊任一列同步切換上方長條圖（色塊越深代表市場共識越高）</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table rates-matrix-table">
+            <thead id="fedwatch-matrix-head"></thead>
+            <tbody id="fedwatch-matrix-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Taiwan CBC & US-TW Rate Path Dual Charts -->
+      <div class="rates-dual-grid">
+        <div class="card">
+          <div class="card-title-row">
+            <span class="card-label">📈 2027 美台央行預期利率路徑（雙軸對照）</span>
+            <span class="card-hint">左軸：Fed 隱含利率 ｜ 右軸：台灣重貼現率</span>
+          </div>
+          <div class="rates-sub-chart-stage">
+            <div id="rates-path-chart"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title-row">
+            <span class="card-label">🇹🇼 台灣央行 2027 四季理監事會升降息機率</span>
+            <span class="card-hint">降息1碼 / 維持不變 / 升息半碼 / 升息1碼</span>
+          </div>
+          <div class="rates-sub-chart-stage">
+            <div id="cbc-probs-chart"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Plain-Language Valuation Impact Banner -->
+      <div class="card rates-insight-banner" id="rates-insight-banner">
+        <div class="rates-insight-head">
+          <span class="rates-insight-title">💡 白話戰情解讀：美台利率路徑對台指期估值與籌碼的影響</span>
+          <span class="badge-pill warn" id="rates-stance-badge">評估中</span>
+        </div>
+        <div class="rates-insight-body" id="rates-insight-body">載入利率路徑解讀中...</div>
+      </div>
     </section>
   </main>
 
@@ -354,6 +477,6 @@
     <p class="footer-warn">免責聲明：本網站所有數據、指標與歷史回測僅供個人量化研究與紀律檢核，不構成任何投資建議。</p>
   </footer>
 
-  <script src="app.js?v=6"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>
