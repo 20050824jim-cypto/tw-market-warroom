@@ -1,3 +1,339 @@
+// =====================================================================
+// v29: Universal TradingView Measure Tool & Interactive Chart Enhancer
+// Automatically attaches to EVERY cartesian ECharts chart (Desktop & Mobile)
+// =====================================================================
+(function installUniversalTradingViewEngine() {
+  if (typeof window === 'undefined' || typeof window.echarts === 'undefined') return;
+  if (window.echarts.__tvWrapped) return;
+  const origInit = window.echarts.init.bind(window.echarts);
+  window.echarts.__tvWrapped = true;
+
+  function pickPrimarySeries(opt) {
+    const series = Array.isArray(opt?.series) ? opt.series : [];
+    if (!series.length) return -1;
+    const priorityRe = /加權指數|BTC|ETH|收盤|價格|DIX|恐慌|指數|殖利率|匯率|黃金|VIX|SOX|TSM|PCE|EFFR|DXY|COT|OI|淨流入|AUM|買賣超/i;
+    // Prefer line series matching priority keywords
+    for (let i = 0; i < series.length; i++) {
+      const s = series[i];
+      if (s && s.type === 'line' && priorityRe.test(String(s.name || ''))) return i;
+    }
+    // Prefer any line series with numeric data
+    for (let i = 0; i < series.length; i++) {
+      const s = series[i];
+      if (s && s.type === 'line' && Array.isArray(s.data) && s.data.length >= 2) return i;
+    }
+    // Fallback to first bar/line series
+    for (let i = 0; i < series.length; i++) {
+      const s = series[i];
+      if (s && (s.type === 'bar' || s.type === 'line') && Array.isArray(s.data) && s.data.length >= 2) return i;
+    }
+    return -1;
+  }
+
+  function extractVal(d) {
+    if (d === null || d === undefined) return null;
+    if (typeof d === 'number') return Number.isFinite(d) ? d : null;
+    if (Array.isArray(d)) {
+      const v = Number(d[1]);
+      return Number.isFinite(v) ? v : null;
+    }
+    if (typeof d === 'object' && d.value !== undefined) {
+      const v = Array.isArray(d.value) ? Number(d.value[1]) : Number(d.value);
+      return Number.isFinite(v) ? v : null;
+    }
+    const v = Number(d);
+    return Number.isFinite(v) ? v : null;
+  }
+
+  function fmtTvVal(v) {
+    if (v === null || v === undefined || !Number.isFinite(v)) return '--';
+    const abs = Math.abs(v);
+    if (abs >= 1e9) return (v / 1e9).toFixed(2) + 'B';
+    if (abs >= 1e6) return (v / 1e6).toFixed(2) + 'M';
+    if (abs >= 1000) return v.toLocaleString('en-US', { maximumFractionDigits: 2 });
+    if (abs >= 10) return v.toFixed(2);
+    return v.toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
+  }
+
+  function attachTvControls(chart, dom) {
+    if (!dom || dom.__tvAttached) return;
+    dom.__tvAttached = true;
+    dom.classList.add('tv-chart-host');
+
+    const bar = document.createElement('div');
+    bar.className = 'tv-mini-bar';
+    bar.innerHTML =
+      '<button type="button" class="tv-mini-btn tv-btn-measure" title="TradingView 尺規測量 (快捷鍵 Shift+點擊)">📏 測量</button>' +
+      '<button type="button" class="tv-mini-btn tv-btn-reset" title="重置縮放 (雙擊圖表)">↺</button>';
+    dom.appendChild(bar);
+
+    const overlay = document.createElement('div');
+    overlay.className = 'tv-measure-overlay';
+    overlay.innerHTML = '<svg class="tv-measure-svg" xmlns="http://www.w3.org/2000/svg"></svg>';
+    dom.appendChild(overlay);
+    const svg = overlay.querySelector('svg');
+
+    const btnMeasure = bar.querySelector('.tv-btn-measure');
+    const btnReset = bar.querySelector('.tv-btn-reset');
+
+    const st = { active: false, p1: null, p2: null, locked: false, tipEl: null, boxEl: null };
+
+    function setTip(txt) {
+      if (!txt) {
+        if (st.tipEl) { st.tipEl.remove(); st.tipEl = null; }
+        return;
+      }
+      if (!st.tipEl) {
+        st.tipEl = document.createElement('div');
+        st.tipEl.className = 'tv-measure-tip';
+        dom.appendChild(st.tipEl);
+      }
+      st.tipEl.textContent = txt;
+    }
+
+    function clearDrawing() {
+      svg.innerHTML = '';
+      if (st.boxEl) { st.boxEl.remove(); st.boxEl = null; }
+      st.p1 = null;
+      st.p2 = null;
+      st.locked = false;
+    }
+
+    function setActive(on) {
+      st.active = !!on;
+      btnMeasure.classList.toggle('active', st.active);
+      overlay.classList.toggle('capturing', st.active);
+      if (st.active) {
+        clearDrawing();
+        setTip('點選起點 A');
+      } else {
+        setTip('');
+        clearDrawing();
+      }
+    }
+
+    function getPointAtClient(clientX, clientY) {
+      const rect = dom.getBoundingClientRect();
+      const px = clientX - rect.left;
+      const py = clientY - rect.top;
+      const opt = chart.getOption();
+      const sIdx = pickPrimarySeries(opt);
+      if (sIdx < 0) return null;
+      const series = opt.series[sIdx];
+      const xAxis = Array.isArray(opt.xAxis) ? opt.xAxis[0] : opt.xAxis;
+      const xData = Array.isArray(xAxis?.data) ? xAxis.data : [];
+      const sData = Array.isArray(series?.data) ? series.data : [];
+      if (!sData.length) return null;
+
+      let idx = -1;
+      try {
+        const coord = chart.convertFromPixel({ seriesIndex: sIdx }, [px, py]);
+        if (Array.isArray(coord) && Number.isFinite(coord[0])) {
+          idx = Math.round(coord[0]);
+        }
+      } catch {
+        return null;
+      }
+      if (idx < 0) idx = 0;
+      if (idx >= sData.length) idx = sData.length - 1;
+
+      // Find nearest non-null value around idx
+      let val = extractVal(sData[idx]);
+      if (val === null) {
+        for (let step = 1; step < 15; step++) {
+          if (idx + step < sData.length && extractVal(sData[idx + step]) !== null) { idx += step; val = extractVal(sData[idx]); break; }
+          if (idx - step >= 0 && extractVal(sData[idx - step]) !== null) { idx -= step; val = extractVal(sData[idx]); break; }
+        }
+      }
+      if (val === null) return null;
+
+      let snapPx = [px, py];
+      try {
+        const sp = chart.convertToPixel({ seriesIndex: sIdx }, [idx, val]);
+        if (Array.isArray(sp) && Number.isFinite(sp[0]) && Number.isFinite(sp[1])) snapPx = sp;
+      } catch {}
+
+      const label = xData[idx] !== undefined ? String(xData[idx]) : `#${idx}`;
+      return {
+        idx,
+        val,
+        label,
+        x: snapPx[0],
+        y: snapPx[1],
+        seriesName: series.name || '數值',
+      };
+    }
+
+    function renderMeasure(a, b) {
+      if (!a) { svg.innerHTML = ''; return; }
+      const rect = dom.getBoundingClientRect();
+      if (!b) {
+        svg.innerHTML =
+          `<circle cx="${a.x}" cy="${a.y}" r="5" fill="#f5c451" stroke="#0b0e14" stroke-width="2" />` +
+          `<line x1="${a.x}" y1="0" x2="${a.x}" y2="${rect.height}" stroke="rgba(245,196,81,0.45)" stroke-dasharray="4 3" />`;
+        return;
+      }
+      const delta = b.val - a.val;
+      const isUp = delta >= 0;
+      const stroke = isUp ? '#22c55e' : '#ef4444';
+      const fill = isUp ? 'rgba(34, 197, 94, 0.14)' : 'rgba(239, 68, 68, 0.14)';
+      const rx = Math.min(a.x, b.x);
+      const ry = Math.min(a.y, b.y);
+      const rw = Math.max(2, Math.abs(b.x - a.x));
+      const rh = Math.max(2, Math.abs(b.y - a.y));
+
+      svg.innerHTML =
+        `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="${fill}" stroke="${stroke}" stroke-width="1.2" stroke-dasharray="4 3" rx="3" />` +
+        `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${stroke}" stroke-width="1.8" />` +
+        `<circle cx="${a.x}" cy="${a.y}" r="4.5" fill="#f5c451" stroke="#0b0e14" stroke-width="1.8" />` +
+        `<circle cx="${b.x}" cy="${b.y}" r="4.5" fill="${stroke}" stroke="#0b0e14" stroke-width="1.8" />`;
+
+      const pct = Math.abs(a.val) > 1e-9 ? (delta / Math.abs(a.val)) * 100 : null;
+      const sign = delta >= 0 ? '+' : '';
+      const pctStr = pct !== null ? ` (${sign}${pct.toFixed(2)}%)` : '';
+      const bars = Math.abs(b.idx - a.idx);
+      let daysTxt = '';
+      const tA = Date.parse(a.label);
+      const tB = Date.parse(b.label);
+      if (Number.isFinite(tA) && Number.isFinite(tB)) {
+        daysTxt = ` · ${Math.round(Math.abs(tB - tA) / 86400000)} 天`;
+      }
+
+      if (!st.boxEl) {
+        st.boxEl = document.createElement('div');
+        st.boxEl.className = 'tv-measure-box';
+        dom.appendChild(st.boxEl);
+      }
+      st.boxEl.className = `tv-measure-box ${isUp ? 'up' : 'down'}`;
+      st.boxEl.innerHTML =
+        `<div class="tv-measure-box-head">` +
+          `<span class="tv-measure-series">${a.seriesName}</span>` +
+          `<button type="button" class="tv-measure-close" title="關閉測量">✕</button>` +
+        `</div>` +
+        `<div class="tv-measure-pct">${sign}${fmtTvVal(delta)}${pctStr}</div>` +
+        `<div class="tv-measure-meta">${fmtTvVal(a.val)} → ${fmtTvVal(b.val)}</div>` +
+        `<div class="tv-measure-meta">${a.label} → ${b.label}</div>` +
+        `<div class="tv-measure-meta">${bars} 根資料${daysTxt}</div>`;
+
+      const closeBtn = st.boxEl.querySelector('.tv-measure-close');
+      if (closeBtn) closeBtn.addEventListener('click', (ev) => { ev.stopPropagation(); setActive(false); });
+
+      // Smart clamp position inside chart viewport
+      const bw = st.boxEl.offsetWidth || 190;
+      const bh = st.boxEl.offsetHeight || 96;
+      let left = Math.max(a.x, b.x) + 10;
+      if (left + bw > rect.width - 8) left = Math.min(a.x, b.x) - bw - 10;
+      if (left < 8) left = Math.max(8, Math.min(rect.width - bw - 8, (a.x + b.x) / 2 - bw / 2));
+      let top = Math.min(a.y, b.y) - 6;
+      if (top + bh > rect.height - 8) top = rect.height - bh - 8;
+      if (top < 38) top = 38;
+      st.boxEl.style.left = `${Math.round(left)}px`;
+      st.boxEl.style.top = `${Math.round(top)}px`;
+    }
+
+    btnMeasure.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setActive(!st.active);
+    });
+
+    btnReset.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setActive(false);
+      try { chart.dispatchAction({ type: 'dataZoom', start: 0, end: 100 }); } catch {}
+    });
+
+    // Double-click chart to reset zoom
+    dom.addEventListener('dblclick', () => {
+      if (st.active) return;
+      try { chart.dispatchAction({ type: 'dataZoom', start: 0, end: 100 }); } catch {}
+    });
+
+    // Desktop Shift+Click shortcut to immediately start measuring
+    dom.addEventListener('mousedown', (e) => {
+      if (!e.shiftKey || st.active) return;
+      if (e.target.closest('.tv-mini-bar')) return;
+      e.preventDefault();
+      setActive(true);
+      const pt = getPointAtClient(e.clientX, e.clientY);
+      if (pt) {
+        st.p1 = pt;
+        renderMeasure(st.p1, null);
+        setTip('移動滑鼠並點擊終點 B');
+      }
+    });
+
+    overlay.addEventListener('pointerdown', (e) => {
+      if (!st.active) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const pt = getPointAtClient(e.clientX, e.clientY);
+      if (!pt) return;
+      if (!st.p1 || st.locked) {
+        clearDrawing();
+        st.p1 = pt;
+        renderMeasure(st.p1, null);
+        setTip('點選終點 B');
+      } else {
+        st.p2 = pt;
+        st.locked = true;
+        renderMeasure(st.p1, st.p2);
+        setTip('');
+      }
+    });
+
+    overlay.addEventListener('pointermove', (e) => {
+      if (!st.active || !st.p1 || st.locked || e.pointerType === 'touch') return;
+      const pt = getPointAtClient(e.clientX, e.clientY);
+      if (pt) renderMeasure(st.p1, pt);
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && st.active) setActive(false);
+    });
+  }
+
+  window.echarts.init = function wrappedEchartsInit(dom, theme, opts) {
+    const chart = origInit(dom, theme, opts);
+    if (!dom) return chart;
+    const id = dom.id || '';
+    const isSkip =
+      dom.classList.contains('mkt-spark-chart') ||
+      dom.classList.contains('cs-g') ||
+      /gauge|donut|spark/i.test(id);
+    if (isSkip) return chart;
+
+    const origSetOption = chart.setOption.bind(chart);
+    chart.setOption = function wrappedSetOption(option, ...rest) {
+      try {
+        const hasCartesian =
+          option &&
+          option.xAxis &&
+          Array.isArray(option.series) &&
+          option.series.some((s) => s && (s.type === 'line' || s.type === 'bar' || s.type === 'candlestick'));
+        if (hasCartesian) {
+          // Ensure TradingView-style crosshair axisPointer
+          if (option.tooltip && typeof option.tooltip === 'object' && !option.tooltip.axisPointer) {
+            option.tooltip.axisPointer = {
+              type: 'cross',
+              lineStyle: { color: 'rgba(245, 196, 81, 0.55)', type: 'dashed' },
+              crossStyle: { color: 'rgba(245, 196, 81, 0.45)' },
+              label: { backgroundColor: '#1e293b', color: '#f5c451' },
+            };
+          }
+          // Ensure inside zoom/pan on any time-series chart with >= 15 points
+          const xArr = Array.isArray(option.xAxis) ? option.xAxis[0]?.data : option.xAxis?.data;
+          if (!option.dataZoom && Array.isArray(xArr) && xArr.length >= 15) {
+            option.dataZoom = [{ type: 'inside', xAxisIndex: 0, zoomOnMouseWheel: true, moveOnMouseMove: true }];
+          }
+          attachTvControls(chart, dom);
+        }
+      } catch {}
+      return origSetOption(option, ...rest);
+    };
+    return chart;
+  };
+})();
+
 let RAW_DATA = null;
 let INST_CHART = null;
 let FUT_CHART = null;
