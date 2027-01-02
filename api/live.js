@@ -115,8 +115,8 @@ function parseUdnRss(xmlText) {
 
 async function fetchFinancialNews() {
   const [twRes, usRes] = await Promise.allSettled([
-    fetchJSON('https://news.cnyes.com/api/v3/news/category/tw_stock?limit=6', NEWS_TIMEOUT_MS),
-    fetchJSON('https://news.cnyes.com/api/v3/news/category/us_stock?limit=6', NEWS_TIMEOUT_MS),
+    fetchJSON('https://news.cnyes.com/api/v3/news/category/tw_stock?limit=12', NEWS_TIMEOUT_MS),
+    fetchJSON('https://news.cnyes.com/api/v3/news/category/us_stock?limit=12', NEWS_TIMEOUT_MS),
   ]);
 
   const twItems = twRes.status === 'fulfilled' ? parseCnyesItems(twRes.value, '台股') : [];
@@ -144,7 +144,7 @@ async function fetchFinancialNews() {
   }
 
   deduped.sort((a, b) => b.published_at.localeCompare(a.published_at));
-  return deduped.length > 0 ? deduped.slice(0, 10) : null;
+  return deduped.length > 0 ? deduped.slice(0, 22) : null;
 }
 
 function num(v) {

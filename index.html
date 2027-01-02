@@ -2,8 +2,19 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Stock Strategy Station</title>
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Strategy Station" />
+  <meta name="description" content="台美股與加密貨幣量化戰情室：純左側抄底模型、22年三大法人、CME FedWatch、美股暗池與 CoinGlass 衍生品追蹤" />
+  <meta name="theme-color" content="#0b0e14" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Stock Strategy Station — 台美股與加密貨幣量化戰情室" />
+  <meta property="og:description" content="整合台股22年法人籌碼、純左側抄底與恐慌貪婪、美國FedWatch與暗池DIX/GEX、BTC/ETH現貨ETF與前20大合約戰情。" />
+  <meta property="og:url" content="https://stockstrategystation.vercel.app/" />
+  <meta property="og:image" content="https://stockstrategystation.vercel.app/assets/favicon.png" />
+  <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
   <link rel="icon" type="image/png" href="assets/favicon.png" />
   <link rel="apple-touch-icon" href="assets/favicon.png" />
@@ -11,7 +22,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
-  <link rel="stylesheet" href="styles.css?v=18" />
+  <link rel="stylesheet" href="styles.css?v=27" />
 </head>
 <body class="scheme-intl">
   <div class="bg-glow"></div>
@@ -41,15 +52,21 @@
         <a href="#futures" class="nav-pill" data-page="futures">⚡ 期權外資與散戶反向</a>
         <a href="#cbc" class="nav-pill" data-page="cbc">🏦 台灣央行利率</a>
         <a href="#fear" class="nav-pill" data-page="fear">😱 恐慌貪婪指數</a>
+        <a href="#tw-news" class="nav-pill" data-page="tw-news">📰 台股新聞</a>
       </nav>
       <nav class="section-nav sub-nav-group" data-group="us" aria-label="美國市場模組">
-        <a href="#macro" class="nav-pill" data-page="macro">🌐 美國總經與風險燈號</a>
         <a href="#us-chips" class="nav-pill" data-page="us-chips">🏦 美股機構籌碼與暗池</a>
+        <a href="#macro" class="nav-pill" data-page="macro">🌐 美國總經與風險燈號</a>
         <a href="#fed" class="nav-pill" data-page="fed">🏛️ 美國 FedWatch</a>
+        <a href="#us-calendar" class="nav-pill" data-page="us-calendar">📅 經濟數據與會議行事曆</a>
+        <a href="#us-news" class="nav-pill" data-page="us-news">📰 美股新聞</a>
       </nav>
       <nav class="section-nav sub-nav-group" data-group="crypto" aria-label="加密貨幣模組">
         <a href="#crypto-etf" class="nav-pill" data-page="crypto-etf">📈 大盤與現貨 ETF</a>
+        <a href="#crypto-deriv" class="nav-pill" data-page="crypto-deriv">⚡ 合約與前20大幣</a>
+        <a href="#crypto-cycle" class="nav-pill" data-page="crypto-cycle">💎 週期抄底與逃頂</a>
         <a href="#crypto-score" class="nav-pill" data-page="crypto-score">🧭 技術評分與恐慌指數</a>
+        <a href="#crypto-news" class="nav-pill" data-page="crypto-news">📰 加密新聞</a>
       </nav>
     </div>
   </header>
@@ -124,6 +141,13 @@
               <div class="mkt-spark-price mono" id="mkt-px-btc">--</div>
               <div class="mkt-spark-chart" id="spark-btc"></div>
             </div>
+          </div>
+
+          <!-- 10-Second 3-Market Executive Summary Strip -->
+          <div class="home-summary-strip" id="home-summary-strip">
+            <div class="hsum-pill" data-jump="bottom"><span class="hsum-dot" id="hsum-tw-dot"></span><span class="hsum-k">TW 台股</span><span class="hsum-v" id="hsum-tw-txt">評估中...</span></div>
+            <div class="hsum-pill" data-jump="macro"><span class="hsum-dot" id="hsum-us-dot"></span><span class="hsum-k">US 總經</span><span class="hsum-v" id="hsum-us-txt">評估中...</span></div>
+            <div class="hsum-pill" data-jump="crypto-score"><span class="hsum-dot" id="hsum-cr-dot"></span><span class="hsum-k">CRYPTO</span><span class="hsum-v" id="hsum-cr-txt">評估中...</span></div>
           </div>
         </div>
       </div>
@@ -272,6 +296,45 @@
         <div class="adv-ind-pills" id="adv-dip-indicators"></div>
         <div class="dip-sys-grid" id="verified-dip-systems"></div>
       </div>
+
+      <!-- Interactive Left-Side DCA Capital Calculator -->
+      <div class="card dca-calc-card" id="dca-calc-card">
+        <div class="chart-toolbar">
+          <span class="card-label">🧮 左側分批 DCA 資金試算器（依 20% / 50% / 30% 三批配置）</span>
+          <div class="toolbar-right">
+            <div class="btn-group" id="dca-preset-btns">
+              <button type="button" class="seg-btn" data-cap="500000">50 萬</button>
+              <button type="button" class="seg-btn active" data-cap="1000000">100 萬</button>
+              <button type="button" class="seg-btn" data-cap="3000000">300 萬</button>
+              <button type="button" class="seg-btn" data-cap="5000000">500 萬</button>
+            </div>
+            <div class="btn-group" id="dca-mode-btns">
+              <button type="button" class="seg-btn active" data-dcamode="etf">0050 / 大盤 ETF</button>
+              <button type="button" class="seg-btn" data-dcamode="tmf">微台指 (TMF)</button>
+            </div>
+          </div>
+        </div>
+        <div class="dca-calc-input-row">
+          <label for="dca-capital-input" class="dca-calc-lbl">投入總本金（新台幣 NT$）</label>
+          <input type="number" id="dca-capital-input" class="dca-calc-input mono" value="1000000" min="50000" step="50000" />
+          <div class="dca-calc-summary mono" id="dca-calc-summary">--</div>
+        </div>
+        <div class="crypto-table-wrap">
+          <table class="data-table" id="dca-calc-table">
+            <thead>
+              <tr>
+                <th>批次</th>
+                <th>觸發區間 (點)</th>
+                <th>權重</th>
+                <th>分配資金 (NT$)</th>
+                <th id="dca-unit-th">預估買進單位</th>
+                <th>跌至 EMA200 浮虧試算</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
     </section>
 
     <!-- ==================== SECTION 2: THREE MAJOR INSTITUTIONAL INVESTORS ==================== -->
@@ -318,11 +381,13 @@
           </div>
         </div>
         <div class="chart-stage">
+          <div class="tv-hud-bar mono" id="tv-inst-hud"></div>
           <div id="inst-chart"></div>
           <div id="yAxisLeft" class="y-drag left" title="上下拖曳獨立調整左側億元軸｜點兩下重設"></div>
           <div id="yAxisRight" class="y-drag right" title="上下拖曳縮放縱軸（柱狀圖同步）｜按住 Shift 拖曳平移｜點兩下重設"></div>
           <div id="xAxisDrag" class="x-drag" title="左右拖曳拉伸／壓縮時間軸（仿 TradingView）｜點兩下重設"></div>
           <div class="axis-tools">
+            <button id="btnResetView" class="axis-btn" title="一鍵重設圖表視角 (快捷鍵 R)">↺</button>
             <button id="btnLog" class="axis-btn" title="切換對數價格座標 (Log)">Log</button>
             <button id="btnAuto" class="axis-btn active" title="恢復自動縮放縱軸 (Auto)">Auto</button>
           </div>
@@ -353,6 +418,17 @@
             <tbody id="inst-table-body"></tbody>
           </table>
         </div>
+      </div>
+      <!-- TAIEX vs OTC Breadth ("拉積盤偵測") -->
+      <div class="card chart-card" id="tw-breadth-card" style="margin-top: 14px;">
+        <div class="chart-toolbar">
+          <div>
+            <span class="card-label">⚖️ 拉積盤偵測：加權指數 vs 台灣中型100 (0051) 相對強弱</span>
+            <span class="card-hint" id="tw-breadth-meta">近 1 年起點歸一化 = 100</span>
+          </div>
+          <div class="badge-gold" id="tw-breadth-badge">--</div>
+        </div>
+        <div class="fg-chart" id="tw-breadth-chart" style="height:280px"></div>
       </div>
     </section>
 
@@ -613,6 +689,76 @@
         <a href="https://www.macromicro.me/charts/45072/us-naaim-exposure-index" target="_blank" rel="noopener noreferrer" class="us-ext-chip">📊 NAAIM 經理人持股指數 ↗</a>
         <a href="https://www.macromicro.me/charts/20828/us-aaii-sentimentsurvey" target="_blank" rel="noopener noreferrer" class="us-ext-chip">🧭 AAII 散戶多空調查 ↗</a>
         <a href="https://www.barchart.com/options/unusual-activity/stocks" target="_blank" rel="noopener noreferrer" class="us-ext-chip">⚡ Barchart 選擇權異常大單 ↗</a>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 4C: US ECONOMIC CALENDAR & MACRO EVENTS ==================== -->
+    <section id="sec-us-calendar" class="panel-section" data-page="us-calendar">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">美國經濟數據發布與 FOMC 會議行事曆 (2027)</h2>
+        </div>
+        <div class="badge-gold" id="us-cal-badge">台灣時間 (UTC+8)</div>
+      </div>
+
+      <!-- Next 3 Key Events Countdown Strip -->
+      <div class="cal-countdown-grid" id="us-cal-countdown">
+        <div class="cal-cd-card fomc">
+          <div class="cal-cd-top"><span class="cal-tag fomc">🏛️ 下一場 FOMC 利率決議</span><span class="cal-cd-days mono" id="cd-next-fomc-days">--</span></div>
+          <div class="cal-cd-title" id="cd-next-fomc-title">--</div>
+          <div class="cal-cd-time mono" id="cd-next-fomc-time">--</div>
+        </div>
+        <div class="cal-cd-card infl">
+          <div class="cal-cd-top"><span class="cal-tag infl">🔥 下一次通膨公布 (CPI / PCE)</span><span class="cal-cd-days mono" id="cd-next-infl-days">--</span></div>
+          <div class="cal-cd-title" id="cd-next-infl-title">--</div>
+          <div class="cal-cd-time mono" id="cd-next-infl-time">--</div>
+        </div>
+        <div class="cal-cd-card jobs">
+          <div class="cal-cd-top"><span class="cal-tag jobs">👷 下一次非農就業報告 (NFP)</span><span class="cal-cd-days mono" id="cd-next-jobs-days">--</span></div>
+          <div class="cal-cd-title" id="cd-next-jobs-title">--</div>
+          <div class="cal-cd-time mono" id="cd-next-jobs-time">--</div>
+        </div>
+      </div>
+
+      <!-- 2-Column Layout: Left = 2027 Official Schedule | Right = Live US Macro & Fed News -->
+      <div class="cal-main-grid">
+        <div class="card">
+          <div class="chart-toolbar">
+            <div class="btn-group" id="us-cal-cat-btns">
+              <button type="button" class="seg-btn active" data-calcat="all">全部</button>
+              <button type="button" class="seg-btn" data-calcat="fomc">🏛️ FOMC 會議</button>
+              <button type="button" class="seg-btn" data-calcat="infl">🔥 CPI / PCE</button>
+              <button type="button" class="seg-btn" data-calcat="jobs">👷 非農 NFP</button>
+              <button type="button" class="seg-btn" data-calcat="gdp">📊 GDP</button>
+              <button type="button" class="seg-btn" data-calcat="earn">💻 台積/輝達財報</button>
+            </div>
+            <label class="chk-label" style="font-size:12px"><input type="checkbox" id="chk-cal-upcoming" checked /> 僅顯示即將到來</label>
+          </div>
+          <div class="crypto-table-wrap" style="max-height:620px;overflow-y:auto">
+            <table class="data-table" id="us-cal-table">
+              <thead>
+                <tr>
+                  <th>台灣時間 (UTC+8)</th>
+                  <th>倒數</th>
+                  <th>類別</th>
+                  <th>事件名稱</th>
+                  <th>重要度</th>
+                  <th>關注重點</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <aside class="card vip-feed-card">
+          <div class="vip-feed-head">
+            <div class="card-label">📰 美國總經・Fed ＆ 白宮即時時事</div>
+          </div>
+          <div class="vip-feed-list" id="us-cal-news-list" style="max-height:620px">
+            <div class="news-empty">載入最新美國總經時事中...</div>
+          </div>
+        </aside>
       </div>
     </section>
 
@@ -1079,18 +1225,26 @@
       </div>
       <div class="crypto-major-grid" id="crypto-majors"></div>
 
-      <!-- CoinGlass-Style Bitcoin Spot ETF Net Inflow/Outflow & AUM Hub -->
+      <!-- CoinGlass BTC / ETH Spot ETF Switcher -->
+      <div class="etf-asset-bar">
+        <div class="btn-group" id="etf-asset-btns">
+          <button type="button" class="seg-btn active" data-etfasset="btc">₿ 比特幣現貨 ETF (BTC)</button>
+          <button type="button" class="seg-btn" data-etfasset="eth">Ξ 以太幣現貨 ETF (ETH)</button>
+        </div>
+      </div>
+
+      <!-- CoinGlass-Style Spot ETF Net Inflow/Outflow & AUM Hub -->
       <div class="btc-etf-kpi-grid" id="btc-etf-kpis">
         <div class="btc-etf-kpi"><div class="k">最新單日淨流入</div><div class="v mono" id="etf-kpi-day">--</div><div class="s mono" id="etf-kpi-day-sub">載入中...</div></div>
         <div class="btc-etf-kpi"><div class="k">近 5 日 ／ 近 30 日淨流</div><div class="v mono" id="etf-kpi-5d">--</div><div class="s mono" id="etf-kpi-30d">近 30 日：--</div></div>
-        <div class="btc-etf-kpi"><div class="k">上市以來累計淨流入</div><div class="v mono" id="etf-kpi-cum">--</div><div class="s">2024/01 上市迄今總計</div></div>
-        <div class="btc-etf-kpi"><div class="k">美國 BTC 現貨 ETF 總資產 (AUM)</div><div class="v mono" id="etf-kpi-aum">--</div><div class="s mono" id="etf-kpi-ibit">IBIT 市佔率：--</div></div>
+        <div class="btc-etf-kpi"><div class="k">上市以來累計淨流入</div><div class="v mono" id="etf-kpi-cum">--</div><div class="s" id="etf-kpi-cum-sub">上市迄今總計</div></div>
+        <div class="btc-etf-kpi"><div class="k" id="etf-kpi-aum-label">美國現貨 ETF 總資產 (AUM)</div><div class="v mono" id="etf-kpi-aum">--</div><div class="s mono" id="etf-kpi-ibit">龍頭市佔率：--</div></div>
       </div>
 
       <div class="card chart-card">
         <div class="chart-toolbar">
           <div>
-            <span class="card-label">比特幣現貨ETF淨流入流出 (USD)</span>
+            <span class="card-label" id="etf-flow-chart-title">比特幣現貨ETF淨流入流出 (USD)</span>
             <span class="card-hint" id="btc-etf-flow-meta"></span>
           </div>
           <div class="toolbar-right">
@@ -1114,7 +1268,7 @@
       <div class="etf-coinglass-grid">
         <div class="card">
           <div class="card-title-row">
-            <span class="card-label">美國比特幣現貨 ETF 完整清單 (11 檔)</span>
+            <span class="card-label" id="etf-list-table-title">美國比特幣現貨 ETF 完整清單</span>
           </div>
           <div class="crypto-table-wrap">
             <table class="data-table" id="btc-spot-etf-full-table">
@@ -1168,6 +1322,60 @@
       </div>
     </section>
 
+    <!-- ==================== CRYPTO DERIVATIVES & MAJOR ALTCOINS (COINGLASS) ==================== -->
+    <section id="sec-crypto-deriv" class="panel-section" data-page="crypto-deriv">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">合約資金費率・未平倉量與主流山寨</h2>
+        </div>
+        <div class="badge-gold" id="crypto-deriv-badge">--</div>
+      </div>
+
+      <!-- 4 CoinGlass Global Macro KPIs -->
+      <div class="btc-etf-kpi-grid" id="crypto-deriv-kpis">
+        <div class="btc-etf-kpi"><div class="k">加密貨幣總市值</div><div class="v mono" id="cd-mcap">--</div><div class="s mono" id="cd-mcap-sub">--</div></div>
+        <div class="btc-etf-kpi"><div class="k">BTC 市佔率 (BTC.D)</div><div class="v mono" id="cd-btcd">--</div><div class="s mono" id="cd-ethd">ETH.D：--</div></div>
+        <div class="btc-etf-kpi"><div class="k">前 20 大幣種合約總未平倉 (OI)</div><div class="v mono" id="cd-oi">--</div><div class="s">永續合約合計規模</div></div>
+        <div class="btc-etf-kpi"><div class="k">山寨幣季節指數 (90D)</div><div class="v mono" id="cd-altseason">--</div><div class="s" id="cd-altseason-sub">--</div></div>
+      </div>
+
+      <!-- Main CoinGlass-Style Perpetual Futures Table -->
+      <div class="card" style="margin-bottom: 16px;">
+        <div class="card-title-row">
+          <span class="card-label">前 20 大加密貨幣永續合約戰情表（資金費率・未平倉 OI・大戶多空比）</span>
+        </div>
+        <div class="crypto-table-wrap">
+          <table class="data-table" id="crypto-deriv-table">
+            <thead>
+              <tr>
+                <th>幣種</th>
+                <th>現價 (USD)</th>
+                <th>24H</th>
+                <th>7D</th>
+                <th>距 52W 高點</th>
+                <th>8H 資金費率 (年化)</th>
+                <th>未平倉量 OI</th>
+                <th>大戶多空帳戶比 (多 / 空)</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Dual Charts: Open Interest & Annualized Funding Rates -->
+      <div class="crypto-dual-grid">
+        <div class="card chart-card">
+          <div class="card-title-row"><span class="card-label">主流幣合約未平倉量對比 (Open Interest $M)</span></div>
+          <div class="fg-chart" id="cd-oi-chart" style="height:310px"></div>
+        </div>
+        <div class="card chart-card">
+          <div class="card-title-row"><span class="card-label">永續合約年化資金費率 (%)</span></div>
+          <div class="fg-chart" id="cd-funding-chart" style="height:310px"></div>
+        </div>
+      </div>
+    </section>
+
     <!-- ==================== CRYPTO SCORE ==================== -->
     <section id="sec-crypto-score" class="panel-section" data-page="crypto-score">
       <div class="section-head">
@@ -1195,12 +1403,117 @@
       </div>
       <div class="crypto-score-grid" id="crypto-score-cards"></div>
     </section>
+
+    <!-- ==================== CRYPTO CYCLE & ON-CHAIN VALUATION (COINGLASS) ==================== -->
+    <section id="sec-crypto-cycle" class="panel-section" data-page="crypto-cycle">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">BTC 週期估值・抄底與牛市逃頂指標</h2>
+        </div>
+        <div class="badge-gold" id="cc-regime-badge">--</div>
+      </div>
+
+      <div class="btc-etf-kpi-grid" id="cc-kpis">
+        <div class="btc-etf-kpi"><div class="k">200 週均線鐵板支撐 (200W MA)</div><div class="v mono" id="cc-200w">--</div><div class="s mono" id="cc-200w-mult">倍數：--</div></div>
+        <div class="btc-etf-kpi"><div class="k">Mayer Multiple (價 / 200D MA)</div><div class="v mono" id="cc-mayer">--</div><div class="s" id="cc-mayer-sub">≤0.8 便宜 ｜ ≥2.4 過熱</div></div>
+        <div class="btc-etf-kpi"><div class="k">Pi Cycle 逃頂距離 (111D vs 350D×2)</div><div class="v mono" id="cc-pi">--</div><div class="s mono" id="cc-pi-sub">--</div></div>
+        <div class="btc-etf-kpi"><div class="k">第 4 次減半週期進度 (2024→2028)</div><div class="v mono" id="cc-halving">--</div><div class="s mono" id="cc-halving-sub">--</div></div>
+      </div>
+
+      <div class="card chart-card">
+        <div class="chart-toolbar">
+          <div>
+            <span class="card-label">BTC 10 年對數週期估值圖（200W 鐵板底 × 200D 年線 × Pi Cycle 頂部線）</span>
+          </div>
+          <label class="chk-label" style="font-size:12px"><input type="checkbox" id="chk-cc-log" checked /> 對數座標 (Log)</label>
+        </div>
+        <div class="fg-chart crypto-btc-chart" id="cc-cycle-chart"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title-row">
+          <span class="card-label">CoinGlass 風格・BTC 抄底／逃頂 6 大週期指標清單</span>
+        </div>
+        <div class="crypto-table-wrap">
+          <table class="data-table" id="cc-indicators-table">
+            <thead>
+              <tr>
+                <th>指標名稱</th>
+                <th>當前數值</th>
+                <th>抄底門檻</th>
+                <th>逃頂門檻</th>
+                <th>目前狀態</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== DEDICATED MARKET NEWS PAGES (TW / US / CRYPTO) ==================== -->
+    <section id="sec-tw-news" class="panel-section" data-page="tw-news">
+      <div class="section-head">
+        <div><h2 class="section-title">📰 台股與法人財經新聞</h2></div>
+        <div class="badge-gold" id="tw-news-badge">--</div>
+      </div>
+      <div class="inst-news-grid" id="tw-news-grid">
+        <div class="news-empty">正在載入台股財經新聞...</div>
+      </div>
+    </section>
+
+    <section id="sec-us-news" class="panel-section" data-page="us-news">
+      <div class="section-head">
+        <div><h2 class="section-title">📰 美股總經・Fed 與白宮新聞</h2></div>
+        <div class="badge-gold" id="us-news-badge">--</div>
+      </div>
+      <div class="cal-main-grid">
+        <div class="card">
+          <div class="card-title-row"><span class="card-label">美股與總經重點快訊</span></div>
+          <div class="vip-feed-list" id="us-news-grid" style="max-height:none"></div>
+        </div>
+        <aside class="card vip-feed-card">
+          <div class="vip-feed-head"><div class="card-label">🗣️ 川普・馬斯克・Fed ＆ 華爾街動態</div></div>
+          <div class="vip-feed-list" id="us-news-vip" style="max-height:none"></div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="sec-crypto-news" class="panel-section" data-page="crypto-news">
+      <div class="section-head">
+        <div><h2 class="section-title">📰 加密貨幣與 ETF 即時新聞</h2></div>
+        <div class="badge-gold" id="crypto-news-badge">--</div>
+      </div>
+      <div class="inst-news-grid" id="crypto-news-grid">
+        <div class="news-empty">正在載入加密貨幣即時新聞...</div>
+      </div>
+    </section>
   </main>
 
   <footer class="footer">
-    <p>Stock Strategy Station · 僅供量化研究參考，不構成投資建議。</p>
+    <p>Stock Strategy Station · <span id="footer-data-date" class="mono">資料基準：--</span> · 僅供量化研究參考，不構成投資建議。</p>
   </footer>
 
-  <script src="app.js?v=18"></script>
+  <!-- Mobile App-Style Fixed Bottom Tab Bar (visible <= 768px) -->
+  <nav class="mobile-bottom-nav" id="mobile-bottom-nav" aria-label="手機版主導覽">
+    <a href="#home" class="mbn-item active" data-market="home">
+      <span class="mbn-ico">🏠</span>
+      <span class="mbn-lbl">首頁</span>
+    </a>
+    <a href="#tw" class="mbn-item" data-market="tw">
+      <span class="mbn-ico">🇹🇼</span>
+      <span class="mbn-lbl">台灣</span>
+    </a>
+    <a href="#us" class="mbn-item" data-market="us">
+      <span class="mbn-ico">🇺🇸</span>
+      <span class="mbn-lbl">美國</span>
+    </a>
+    <a href="#crypto" class="mbn-item" data-market="crypto">
+      <span class="mbn-ico">₿</span>
+      <span class="mbn-lbl">加密</span>
+    </a>
+  </nav>
+
+  <script src="app.js?v=27"></script>
 </body>
 </html>

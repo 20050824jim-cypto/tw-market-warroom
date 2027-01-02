@@ -941,10 +941,31 @@ function parseUdnRss(xmlText) {
   return items;
 }
 
+async function fetchCryptoNews() {
+  const queries = [
+    { q: '(比特幣 OR BTC OR 以太幣 OR ETH OR 現貨ETF) when:4d', cat: '大盤ETF' },
+    { q: '(加密貨幣 OR 幣安 OR SOL OR 鏈上 OR 穩定幣 OR 聯準會 比特幣) when:4d', cat: '市場動態' },
+  ];
+  const res = await Promise.allSettled(
+    queries.map((x) => fetchGoogleVipRss(x.q, x.cat, 'crypto', '#f5c451', 7))
+  );
+  const items = res.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+  const seen = new Set();
+  const out = [];
+  for (const it of items) {
+    const k = it.title.slice(0, 24);
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(it);
+  }
+  out.sort((a, b) => b.published_at.localeCompare(a.published_at));
+  return out.slice(0, 12);
+}
+
 async function fetchFinancialNews() {
   const [twRes, usRes] = await Promise.allSettled([
-    fetchJSON('https://news.cnyes.com/api/v3/news/category/tw_stock?limit=6', NEWS_TIMEOUT_MS),
-    fetchJSON('https://news.cnyes.com/api/v3/news/category/us_stock?limit=6', NEWS_TIMEOUT_MS),
+    fetchJSON('https://news.cnyes.com/api/v3/news/category/tw_stock?limit=12', NEWS_TIMEOUT_MS),
+    fetchJSON('https://news.cnyes.com/api/v3/news/category/us_stock?limit=12', NEWS_TIMEOUT_MS),
   ]);
 
   const twItems = twRes.status === 'fulfilled' ? parseCnyesItems(twRes.value, '台股') : [];
@@ -972,7 +993,7 @@ async function fetchFinancialNews() {
   }
 
   deduped.sort((a, b) => b.published_at.localeCompare(a.published_at));
-  return deduped.slice(0, 10);
+  return deduped.slice(0, 22);
 }
 
 // ===== Homepage 4-Market Sparklines & VIP / Trump Truth Social Feed =====
@@ -1508,6 +1529,63 @@ function buildCryptoMajor(symbol, name, daily, weekly) {
   };
 }
 
+function buildBtcCycle(daily, weekly) {
+  const rows = daily?.rows || [];
+  const wRows = weekly?.rows || [];
+  if (rows.length < 360) return null;
+  const closes = rows.map((r) => r.close);
+  const n = closes.length;
+  const pSum = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) pSum[i + 1] = pSum[i] + closes[i];
+
+  // 200-Week SMA from weekly closes
+  const wCloses = wRows.map((r) => r.close);
+  const wSum = new Float64Array(wCloses.length + 1);
+  for (let i = 0; i < wCloses.length; i++) wSum[i + 1] = wSum[i] + wCloses[i];
+  const w200Series = [];
+  for (let i = 199; i < wRows.length; i++) {
+    w200Series.push({ date: wRows[i].date, val: (wSum[i + 1] - wSum[i + 1 - 200]) / 200 });
+  }
+
+  let wPtr = 0;
+  let curW200 = null;
+  const full = [];
+  for (let i = 0; i < n; i++) {
+    const d = rows[i].date;
+    while (wPtr < w200Series.length && w200Series[wPtr].date <= d) {
+      curW200 = w200Series[wPtr].val;
+      wPtr++;
+    }
+    const ma111 = i >= 110 ? (pSum[i + 1] - pSum[i + 1 - 111]) / 111 : null;
+    const ma200 = i >= 199 ? (pSum[i + 1] - pSum[i + 1 - 200]) / 200 : null;
+    const ma350x2 = i >= 349 ? ((pSum[i + 1] - pSum[i + 1 - 350]) / 350) * 2 : null;
+    full.push({
+      date: d,
+      close: round(closes[i], 0),
+      ma200w: curW200 ? round(curW200, 0) : null,
+      ma200d: ma200 ? round(ma200, 0) : null,
+      ma111d: ma111 ? round(ma111, 0) : null,
+      ma350x2: ma350x2 ? round(ma350x2, 0) : null,
+    });
+  }
+  const last = full[full.length - 1];
+  const mayer = last.ma200d ? round(last.close / last.ma200d, 2) : null;
+  const w200Mult = last.ma200w ? round(last.close / last.ma200w, 2) : null;
+  const piGapPct = last.ma111d && last.ma350x2 ? round(((last.ma111d - last.ma350x2) / last.ma350x2) * 100, 1) : null;
+  return {
+    date: last.date,
+    price: last.close,
+    ma200w: last.ma200w,
+    ma200d: last.ma200d,
+    ma111d: last.ma111d,
+    ma350x2: last.ma350x2,
+    mayer_multiple: mayer,
+    w200_multiple: w200Mult,
+    pi_gap_pct: piGapPct,
+    history: compactMacroHistory(full),
+  };
+}
+
 function buildBtcHistory(daily, weekly) {
   const rows = daily.rows;
   const closes = rows.map((r) => r.close);
@@ -1591,7 +1669,7 @@ async function fetchFundingRates() {
   return { source: 'binance_fapi', BTC: b.status === 'fulfilled' ? b.value : null, ETH: e.status === 'fulfilled' ? e.value : null };
 }
 
-async function fetchBtcEtfFlows() {
+async function fetchSpotEtfFlows(category = 'btc') {
   const hdr = { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' };
   const get = async (u) => {
     const r = await fetch(u, { headers: hdr, signal: AbortSignal.timeout(8000) });
@@ -1599,11 +1677,11 @@ async function fetchBtcEtfFlows() {
     return r.json();
   };
   const [d30, y1, all, aum, list] = await Promise.allSettled([
-    get('https://api.coinmarketcap.com/data-api/v3/etf/overview/netflow/chart?category=btc&range=90d'),
-    get('https://api.coinmarketcap.com/data-api/v3/etf/overview/netflow/chart?category=btc&range=1y'),
-    get('https://api.coinmarketcap.com/data-api/v3/etf/overview/netflow/chart?category=btc&range=all'),
-    get('https://api.coinmarketcap.com/data-api/v3/etf/overview/aum/chart?category=btc&range=all'),
-    get('https://api.coinmarketcap.com/data-api/v3/etf/list?category=btc'),
+    get(`https://api.coinmarketcap.com/data-api/v3/etf/overview/netflow/chart?category=${category}&range=90d`),
+    get(`https://api.coinmarketcap.com/data-api/v3/etf/overview/netflow/chart?category=${category}&range=1y`),
+    get(`https://api.coinmarketcap.com/data-api/v3/etf/overview/netflow/chart?category=${category}&range=all`),
+    get(`https://api.coinmarketcap.com/data-api/v3/etf/overview/aum/chart?category=${category}&range=all`),
+    get(`https://api.coinmarketcap.com/data-api/v3/etf/list?category=${category}`),
   ]);
   const mapPts = (res) => {
     if (res.status !== 'fulfilled') return [];
@@ -1660,8 +1738,10 @@ async function fetchBtcEtfFlows() {
     : (aum_all.length ? aum_all[aum_all.length - 1].aum_b : null);
 
   if (!flow_30d.length && !spot_list.length) return null;
+  const topTicker = category === 'eth' ? 'ETHA' : 'IBIT';
   return {
     updated_at: new Date().toISOString(),
+    category,
     source: 'coinmarketcap_etf',
     latest_date: latestDay?.date || null,
     latest_netflow_m: latestDay?.netflow_m ?? null,
@@ -1669,12 +1749,181 @@ async function fetchBtcEtfFlows() {
     sum_30d_m: sum30d,
     cum_netflow_b: cumTotalB,
     total_aum_b: totalAumB,
-    ibit_share_pct: spot_list.find((x) => x.ticker === 'IBIT')?.share_pct ?? null,
+    top_ticker: topTicker,
+    ibit_share_pct: spot_list.find((x) => x.ticker === topTicker)?.share_pct ?? spot_list[0]?.share_pct ?? null,
     flow_30d,
     flow_1y,
     flow_all,
     aum_all,
     spot_list,
+  };
+}
+
+// ===== CoinGlass-Style Derivatives & Top 20 Non-Stablecoin Cryptos =====
+const DERIV_COINS = [
+  { sym: 'BTC',  bn: 'BTCUSDT',      name: 'Bitcoin',     y: 'BTC-USD',       isMajor: true },
+  { sym: 'ETH',  bn: 'ETHUSDT',      name: 'Ethereum',    y: 'ETH-USD',       isMajor: true },
+  { sym: 'XRP',  bn: 'XRPUSDT',      name: 'XRP',         y: 'XRP-USD',       isMajor: false },
+  { sym: 'BNB',  bn: 'BNBUSDT',      name: 'BNB',         y: 'BNB-USD',       isMajor: false },
+  { sym: 'SOL',  bn: 'SOLUSDT',      name: 'Solana',      y: 'SOL-USD',       isMajor: false },
+  { sym: 'DOGE', bn: 'DOGEUSDT',     name: 'Dogecoin',    y: 'DOGE-USD',      isMajor: false },
+  { sym: 'TRX',  bn: 'TRXUSDT',      name: 'TRON',        y: 'TRX-USD',       isMajor: false },
+  { sym: 'ADA',  bn: 'ADAUSDT',      name: 'Cardano',     y: 'ADA-USD',       isMajor: false },
+  { sym: 'LINK', bn: 'LINKUSDT',     name: 'Chainlink',   y: 'LINK-USD',      isMajor: false },
+  { sym: 'AVAX', bn: 'AVAXUSDT',     name: 'Avalanche',   y: 'AVAX-USD',      isMajor: false },
+  { sym: 'SUI',  bn: 'SUIUSDT',      name: 'Sui',         y: 'SUI20947-USD',  isMajor: false },
+  { sym: 'XLM',  bn: 'XLMUSDT',      name: 'Stellar',     y: 'XLM-USD',       isMajor: false },
+  { sym: 'TON',  bn: 'TONUSDT',      name: 'Toncoin',     y: 'TON11419-USD',  isMajor: false },
+  { sym: 'HBAR', bn: 'HBARUSDT',     name: 'Hedera',      y: 'HBAR-USD',      isMajor: false },
+  { sym: 'SHIB', bn: '1000SHIBUSDT', name: 'Shiba Inu',   y: 'SHIB-USD',      isMajor: false, bnDiv: 1000 },
+  { sym: 'DOT',  bn: 'DOTUSDT',      name: 'Polkadot',    y: 'DOT-USD',       isMajor: false },
+  { sym: 'LTC',  bn: 'LTCUSDT',      name: 'Litecoin',    y: 'LTC-USD',       isMajor: false },
+  { sym: 'BCH',  bn: 'BCHUSDT',      name: 'Bitcoin Cash',y: 'BCH-USD',       isMajor: false },
+  { sym: 'UNI',  bn: 'UNIUSDT',      name: 'Uniswap',     y: 'UNI7083-USD',   isMajor: false },
+  { sym: 'NEAR', bn: 'NEARUSDT',     name: 'NEAR',        y: 'NEAR-USD',      isMajor: false },
+];
+
+async function fetchCoinDerivOne(c, bnPremMap, bnTickMap) {
+  const pair = c.bn || `${c.sym}USDT`;
+  const okxId = `${c.sym}-USDT-SWAP`;
+  const div = c.bnDiv || 1;
+  let price = null, funding = null, oiUsd = null, longPct = null, shortPct = null, lsRatio = null, chg24h = null;
+
+  // 1. Batch Binance PremiumIndex + 24hr Ticker (zero extra HTTP calls!)
+  const pRow = bnPremMap.get(pair);
+  if (pRow && Number.isFinite(Number(pRow.markPrice))) {
+    price = Number(pRow.markPrice) / div;
+    funding = Number(pRow.lastFundingRate);
+  }
+  const tRow = bnTickMap.get(pair);
+  if (tRow && Number.isFinite(Number(tRow.priceChangePercent))) {
+    chg24h = round(Number(tRow.priceChangePercent), 2);
+  }
+
+  // 2. Per-coin OI + Top Trader Long/Short Ratio (Binance with OKX fallback)
+  try {
+    const [oiRes, lsRes] = await Promise.allSettled([
+      fetchJSON(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${pair}`, 3500),
+      fetchJSON(`https://fapi.binance.com/futures/data/topLongShortAccountRatio?symbol=${pair}&period=1d&limit=1`, 3500),
+    ]);
+    if (oiRes.status === 'fulfilled' && Number.isFinite(Number(oiRes.value?.openInterest)) && price) {
+      oiUsd = Number(oiRes.value.openInterest) * (price * div);
+    }
+    if (lsRes.status === 'fulfilled' && Array.isArray(lsRes.value) && lsRes.value[0]) {
+      const r0 = lsRes.value[0];
+      longPct = round(Number(r0.longAccount) * 100, 1);
+      shortPct = round(Number(r0.shortAccount) * 100, 1);
+      lsRatio = round(Number(r0.longShortRatio), 2);
+    }
+  } catch {}
+
+  if (funding === null || !oiUsd) {
+    try {
+      const [okFund, okOi, okLs] = await Promise.allSettled([
+        fetchJSON(`https://www.okx.com/api/v5/public/funding-rate?instId=${okxId}`, 4000),
+        fetchJSON(`https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=${okxId}`, 4000),
+        fetchJSON(`https://www.okx.com/api/v5/rubik/stat/contracts/long-short-account-ratio?ccy=${c.sym}&period=1D`, 4000),
+      ]);
+      if (funding === null && okFund.status === 'fulfilled' && okFund.value?.data?.[0]) {
+        funding = Number(okFund.value.data[0].fundingRate);
+      }
+      if (!oiUsd && okOi.status === 'fulfilled' && okOi.value?.data?.[0]) {
+        oiUsd = Number(okOi.value.data[0].oiUsd);
+      }
+      if (lsRatio === null && okLs.status === 'fulfilled' && Array.isArray(okLs.value?.data) && okLs.value.data[0]) {
+        const ratio = Number(okLs.value.data[0][1]);
+        if (Number.isFinite(ratio) && ratio > 0) {
+          lsRatio = round(ratio, 2);
+          longPct = round((ratio / (1 + ratio)) * 100, 1);
+          shortPct = round(100 - longPct, 1);
+        }
+      }
+    } catch {}
+  }
+
+  // 3. Yahoo 1y history for 7D / 90D % and 52W drawdown
+  let chg7d = null, chg90d = null, dd52w = null;
+  try {
+    const yh = await fetchYahooSeries(c.y, '1y', '1d');
+    const rows = yh.rows;
+    const n = rows.length;
+    if (n >= 2) {
+      const cur = rows[n - 1].close;
+      if (!price) price = cur;
+      if (chg24h === null) chg24h = round(((cur - rows[n - 2].close) / rows[n - 2].close) * 100, 2);
+      if (n >= 8) chg7d = round(((cur - rows[n - 8].close) / rows[n - 8].close) * 100, 2);
+      if (n >= 91) chg90d = round(((cur - rows[n - 91].close) / rows[n - 91].close) * 100, 2);
+      const hi = Math.max(...rows.map((r) => r.close));
+      if (hi > 0) dd52w = round(((cur - hi) / hi) * 100, 1);
+    }
+  } catch {}
+
+  const fundPct = Number.isFinite(funding) ? round(funding * 100, 4) : null;
+  const fundAnn = Number.isFinite(funding) ? round(funding * 100 * 3 * 365, 1) : null;
+  const prec = price >= 100 ? 2 : price >= 1 ? 3 : price >= 0.01 ? 4 : 6;
+  return {
+    sym: c.sym,
+    name: c.name,
+    is_major: c.isMajor,
+    price: price ? round(price, prec) : null,
+    chg_24h: chg24h,
+    chg_7d: chg7d,
+    chg_90d: chg90d,
+    dd_52w: dd52w,
+    funding_pct: fundPct,
+    funding_ann_pct: fundAnn,
+    oi_m: oiUsd ? round(oiUsd / 1e6, 1) : null,
+    long_pct: longPct,
+    short_pct: shortPct,
+    ls_ratio: lsRatio,
+  };
+}
+
+async function fetchCryptoDerivatives() {
+  const [globalRes, bnPremRes, bnTickRes] = await Promise.allSettled([
+    fetchJSON('https://api.coingecko.com/api/v3/global', 7000),
+    fetchJSON('https://fapi.binance.com/fapi/v1/premiumIndex', 5000),
+    fetchJSON('https://fapi.binance.com/fapi/v1/ticker/24hr', 5000),
+  ]);
+  const bnPremMap = new Map();
+  if (bnPremRes.status === 'fulfilled' && Array.isArray(bnPremRes.value)) {
+    for (const r of bnPremRes.value) if (r?.symbol) bnPremMap.set(r.symbol, r);
+  }
+  const bnTickMap = new Map();
+  if (bnTickRes.status === 'fulfilled' && Array.isArray(bnTickRes.value)) {
+    for (const r of bnTickRes.value) if (r?.symbol) bnTickMap.set(r.symbol, r);
+  }
+
+  const coinRes = await Promise.allSettled(DERIV_COINS.map((c) => fetchCoinDerivOne(c, bnPremMap, bnTickMap)));
+  const coins = coinRes
+    .filter((r) => r.status === 'fulfilled' && r.value && r.value.price !== null)
+    .map((r) => r.value);
+
+  let global = null;
+  if (globalRes.status === 'fulfilled' && globalRes.value?.data) {
+    const g = globalRes.value.data;
+    global = {
+      total_mcap_t: Number.isFinite(g.total_market_cap?.usd) ? round(g.total_market_cap.usd / 1e12, 2) : null,
+      vol_24h_b: Number.isFinite(g.total_volume?.usd) ? round(g.total_volume.usd / 1e9, 1) : null,
+      btc_dom: Number.isFinite(g.market_cap_percentage?.btc) ? round(g.market_cap_percentage.btc, 2) : null,
+      eth_dom: Number.isFinite(g.market_cap_percentage?.eth) ? round(g.market_cap_percentage.eth, 2) : null,
+      mcap_chg_24h: Number.isFinite(g.market_cap_change_percentage_24h_usd) ? round(g.market_cap_change_percentage_24h_usd, 2) : null,
+    };
+  }
+
+  const totalOiB = round(coins.reduce((a, c) => a + (c.oi_m || 0), 0) / 1000, 2);
+  const btc90 = coins.find((c) => c.sym === 'BTC')?.chg_90d;
+  const alts = coins.filter((c) => c.sym !== 'BTC' && Number.isFinite(c.chg_90d));
+  const altSeasonScore = Number.isFinite(btc90) && alts.length > 0
+    ? Math.round((alts.filter((a) => a.chg_90d > btc90).length / alts.length) * 100)
+    : null;
+
+  return {
+    updated_at: new Date().toISOString(),
+    global,
+    total_oi_b: totalOiB,
+    alt_season_score: altSeasonScore,
+    coins,
   };
 }
 
@@ -1685,7 +1934,9 @@ async function buildCrypto() {
     ...majors.map(([sym, , y]) => fetchYahooSeries(y, sym === 'BTC' ? '10y' : '2y', '1wk')),
     ...CRYPTO_ETFS.map((e) => fetchYahooSeries(e.ticker, '1mo', '1d')),
     fetchFundingRates(),
-    fetchBtcEtfFlows(),
+    fetchSpotEtfFlows('btc'),
+    fetchSpotEtfFlows('eth'),
+    fetchCryptoDerivatives(),
   ]);
   const ok = (i) => (reqs[i].status === 'fulfilled' ? reqs[i].value : null);
   const out = { updated_at: new Date().toISOString(), majors: {}, etfs: [] };
@@ -1694,7 +1945,10 @@ async function buildCrypto() {
     if (!d || !w) { console.warn(`[WARN] crypto ${sym} fetch failed`); return; }
     try {
       out.majors[sym] = buildCryptoMajor(sym, name, d, w);
-      if (sym === 'BTC') out.btc_history_1y = buildBtcHistory(d, w);
+      if (sym === 'BTC') {
+        out.btc_history_1y = buildBtcHistory(d, w);
+        out.btc_cycle = buildBtcCycle(d, w);
+      }
     } catch (e) { console.warn('[WARN]', e.message); }
   });
   CRYPTO_ETFS.forEach((meta, i) => {
@@ -1716,10 +1970,14 @@ async function buildCrypto() {
       };
     }
   }
-  const fr = reqs[reqs.length - 2];
+  const fr = reqs[reqs.length - 4];
   out.funding_rates = fr.status === 'fulfilled' ? fr.value : null;
-  const btcFlows = reqs[reqs.length - 1];
+  const btcFlows = reqs[reqs.length - 3];
   out.btc_etf_flows = btcFlows.status === 'fulfilled' ? btcFlows.value : null;
+  const ethFlows = reqs[reqs.length - 2];
+  out.eth_etf_flows = ethFlows.status === 'fulfilled' ? ethFlows.value : null;
+  const derivs = reqs[reqs.length - 1];
+  out.derivatives = derivs.status === 'fulfilled' ? derivs.value : null;
   return out;
 }
 
@@ -1758,7 +2016,9 @@ async function main() {
     spxRes,
     ixicRes,
     btcHomeRes,
+    twoiiRes,
     vipRes,
+    cryptoNewsRes,
     ...zqResults
   ] = await Promise.allSettled([
     fetchYahooSeries('^TWII', '2y', '1d'),
@@ -1782,7 +2042,9 @@ async function main() {
     fetchYahooSeries('^GSPC', '3mo', '1d'),
     fetchYahooSeries('^IXIC', '3mo', '1d'),
     fetchYahooSeries('BTC-USD', '3mo', '1d'),
+    fetchYahooSeries('0051.TW', '2y', '1d'),
     fetchVipFeed(),
+    fetchCryptoNews(),
     ...ZQ_SYMBOLS.map((sym) => fetchYahooSeries(sym, '2mo', '1d')),
   ]);
 
@@ -2385,6 +2647,48 @@ async function main() {
   const crypto = cryptoRes.status === 'fulfilled' && Object.keys(cryptoRes.value.majors).length ? cryptoRes.value : (existing.crypto || null);
   console.log(`[OK] Fear&Greed TW=${fear_greed.taiwan?.score} US=${fear_greed.us?.score} Crypto=${fear_greed.crypto?.score}; US chips COT_SPX=${us_chips?.cot_spx?.length} DIX=${us_chips?.dix_gex?.length} OI=${us_chips?.cluster_buys?.length}`);
 
+  // Taiwan Breadth: TAIEX (^TWII) vs OTC (^TWOII) "拉積盤偵測"
+  let tw_breadth = existing.tw_breadth || null;
+  if (twiiDaily.length >= 60 && twoiiRes.status === 'fulfilled' && twoiiRes.value?.rows?.length >= 60) {
+    const otcMap = new Map(twoiiRes.value.rows.map((r) => [r.date, r.close]));
+    const paired = twiiDaily
+      .filter((r) => otcMap.has(r.date))
+      .map((r) => ({ date: r.date, twii: round(r.close, 2), otc: round(otcMap.get(r.date), 2) }))
+      .slice(-250);
+    if (paired.length >= 25) {
+      const b0 = paired[0];
+      const last = paired[paired.length - 1];
+      const p20 = paired[Math.max(0, paired.length - 21)];
+      const p60 = paired[Math.max(0, paired.length - 61)];
+      const tw20 = round(((last.twii - p20.twii) / p20.twii) * 100, 2);
+      const otc20 = round(((last.otc - p20.otc) / p20.otc) * 100, 2);
+      const spread20 = round(tw20 - otc20, 2);
+      const tw60 = round(((last.twii - p60.twii) / p60.twii) * 100, 2);
+      const otc60 = round(((last.otc - p60.otc) / p60.otc) * 100, 2);
+      const status = spread20 >= 4
+        ? '⚠️ 拉積盤警戒（權值股獨強、中小型落後）'
+        : spread20 <= -4
+          ? '🚀 中小型補漲（內資主力活絡）'
+          : '✅ 權值與中小型步調一致（結構健康）';
+      tw_breadth = {
+        date: last.date,
+        twii_20d_pct: tw20,
+        otc_20d_pct: otc20,
+        spread_20d_pct: spread20,
+        twii_60d_pct: tw60,
+        otc_60d_pct: otc60,
+        status,
+        history: paired.map((p) => ({
+          date: p.date,
+          twii_idx: round((p.twii / b0.twii) * 100, 2),
+          otc_idx: round((p.otc / b0.otc) * 100, 2),
+          twii: p.twii,
+          otc: p.otc,
+        })),
+      };
+    }
+  }
+
   const news =
     newsRes.status === 'fulfilled' && Array.isArray(newsRes.value) && newsRes.value.length > 0
       ? newsRes.value
@@ -2403,7 +2707,11 @@ async function main() {
     vipRes.status === 'fulfilled' && Array.isArray(vipRes.value) && vipRes.value.length > 0
       ? vipRes.value
       : (existing.vip_feed || []);
-  console.log(`[OK] Home markets: ${finalHomeMarkets.length}, VIP feed items: ${vip_feed.length}`);
+  const crypto_news =
+    cryptoNewsRes.status === 'fulfilled' && Array.isArray(cryptoNewsRes.value) && cryptoNewsRes.value.length > 0
+      ? cryptoNewsRes.value
+      : (existing.crypto_news || []);
+  console.log(`[OK] Home markets: ${finalHomeMarkets.length}, VIP feed items: ${vip_feed.length}, Crypto news: ${crypto_news.length}`);
 
   const payload = {
     updated_at: new Date().toISOString(),
@@ -2455,11 +2763,13 @@ async function main() {
     macro_history,
     rates,
     news,
+    crypto_news,
     home_markets: finalHomeMarkets,
     vip_feed,
     fear_greed,
     crypto,
     us_chips,
+    tw_breadth,
   };
 
   fs.mkdirSync(path.dirname(DATA_PATH), { recursive: true });
